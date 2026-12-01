@@ -1,5 +1,7 @@
 robot_motion
-gameqt
+
+install/
+log/
 
 # Byte-compiled / optimized / DLL files
 __pycache__/

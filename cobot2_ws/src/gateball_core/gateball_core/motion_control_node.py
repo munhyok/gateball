@@ -347,6 +347,60 @@ class MotionControlNode(Node):
         except Exception:
             pass
 
+    def _call_dsr_tcp_api(self, method_name: str, client_attr: str, req_builder, *args, timeout_sec: float = 3.0):
+        """DSR_ROBOT2 TCP API가 spin_until_future_complete에서 타임아웃 없이 멈추지 않도록 호출합니다."""
+        dsr_node = getattr(self.dsr, "g_node", None)
+        if dsr_node is None and DR_init is not None:
+            dsr_node = getattr(DR_init, "__dsr__node", None)
+        client = getattr(self.dsr, client_attr, None)
+        if dsr_node is not None and client is not None and hasattr(client, "wait_for_service"):
+            if not client.wait_for_service(timeout_sec=timeout_sec):
+                raise TimeoutError(f"DSR 서비스 대기 타임아웃: {client_attr}")
+            req = req_builder()
+            future = client.call_async(req)
+            rclpy.spin_until_future_complete(dsr_node, future, timeout_sec=timeout_sec)
+            if not future.done():
+                raise TimeoutError(f"DSR 서비스 응답 타임아웃({timeout_sec:.1f}s): {method_name}")
+            res = future.result()
+            if res is None:
+                return -1
+            if method_name == "get_tcp":
+                return getattr(res, "info", -1)
+            return 0 if bool(getattr(res, "success", False)) else -1
+        return getattr(self.dsr, method_name)(*args)
+
+    def _dsr_get_tcp(self):
+        return self._call_dsr_tcp_api(
+            "get_tcp",
+            "_ros2_get_current_tcp",
+            lambda: self.dsr.GetCurrentTcp.Request(),
+        )
+
+    def _dsr_add_tcp(self, name: str, pose):
+        def _build():
+            req = self.dsr.ConfigCreateTcp.Request()
+            req.name = name
+            req.pos = [float(x) for x in pose]
+            return req
+
+        return self._call_dsr_tcp_api("add_tcp", "_ros2_config_create_tcp", _build, name, pose)
+
+    def _dsr_del_tcp(self, name: str):
+        def _build():
+            req = self.dsr.ConfigDeleteTcp.Request()
+            req.name = name
+            return req
+
+        return self._call_dsr_tcp_api("del_tcp", "_ros2_config_delete_tcp", _build, name)
+
+    def _dsr_set_tcp(self, name: str):
+        def _build():
+            req = self.dsr.SetCurrentTcp.Request()
+            req.name = name
+            return req
+
+        return self._call_dsr_tcp_api("set_tcp", "_ros2_set_current_tcp", _build, name)
+
     def _ensure_gateball_tcp(self, register_if_needed: bool = False, force: bool = False) -> bool:
         """TCP(Z=238.0mm)가 컨트롤러에 실제 등록·활성화되었는지 반환값과 get_tcp()로 검증합니다."""
         if not self.use_gateball_tcp:
@@ -356,9 +410,10 @@ class MotionControlNode(Node):
             self._current_tcp_sim = self.tcp_name
             return True
         try:
-            raw_cur = self.dsr.get_tcp()
+            raw_cur = self._dsr_get_tcp()
             cur_tcp = raw_cur.strip() if isinstance(raw_cur, str) else ""
-        except Exception:
+        except Exception as exc:
+            self.get_logger().warning(f"[TCP CHECK] get_tcp 실패: {exc}")
             cur_tcp = ""
 
         if (not register_if_needed) and (not force) and self._tcp_registered and cur_tcp == self.tcp_name:
@@ -368,29 +423,29 @@ class MotionControlNode(Node):
         ret_set = None
         try:
             if register_if_needed or not self._tcp_registered:
-                ret_add = self.dsr.add_tcp(self.tcp_name, self.tcp_pose)
+                ret_add = self._dsr_add_tcp(self.tcp_name, self.tcp_pose)
                 # 이미 다른 값/모드로 등록돼 add_tcp가 -1을 반환하면 삭제 후 재등록 또는 MANUAL 전환 재시도
                 if ret_add != 0:
                     if hasattr(self.dsr, "del_tcp"):
                         if cur_tcp == self.tcp_name:
                             try:
-                                self.dsr.set_tcp("")
+                                self._dsr_set_tcp("")
                             except Exception:
                                 pass
                         try:
-                            self.dsr.del_tcp(self.tcp_name)
+                            self._dsr_del_tcp(self.tcp_name)
                         except Exception:
                             pass
-                        ret_add = self.dsr.add_tcp(self.tcp_name, self.tcp_pose)
+                        ret_add = self._dsr_add_tcp(self.tcp_name, self.tcp_pose)
                 if ret_add != 0 and hasattr(self.dsr, "set_robot_mode") and hasattr(self.dsr, "ROBOT_MODE_MANUAL"):
                     try:
                         self.dsr.set_robot_mode(self.dsr.ROBOT_MODE_MANUAL)
                         if hasattr(self.dsr, "del_tcp"):
                             try:
-                                self.dsr.del_tcp(self.tcp_name)
+                                self._dsr_del_tcp(self.tcp_name)
                             except Exception:
                                 pass
-                        ret_add = self.dsr.add_tcp(self.tcp_name, self.tcp_pose)
+                        ret_add = self._dsr_add_tcp(self.tcp_name, self.tcp_pose)
                     finally:
                         if hasattr(self.dsr, "ROBOT_MODE_AUTONOMOUS"):
                             try:
@@ -398,12 +453,12 @@ class MotionControlNode(Node):
                             except Exception:
                                 pass
 
-            raw_cur2 = self.dsr.get_tcp()
+            raw_cur2 = self._dsr_get_tcp()
             cur_tcp2 = raw_cur2.strip() if isinstance(raw_cur2, str) else ""
             if force or (ret_add == 0) or (cur_tcp2 != self.tcp_name):
-                ret_set = self.dsr.set_tcp(self.tcp_name)
+                ret_set = self._dsr_set_tcp(self.tcp_name)
 
-            raw_after = self.dsr.get_tcp()
+            raw_after = self._dsr_get_tcp()
             after_tcp = raw_after.strip() if isinstance(raw_after, str) else repr(raw_after)
             if after_tcp == self.tcp_name:
                 self._tcp_registered = True
@@ -1100,27 +1155,59 @@ class MotionControlNode(Node):
             f"/{self.robot_id}/dsr_controller2/tcp/set_current_tcp",
             f"/{self.robot_id}/dsr_controller2/tcp/get_current_tcp",
         )
+        dsr_client_attrs = (
+            "_ros2_set_robot_mode",
+            "_ros2_get_current_posx",
+            "_ros2_get_current_posj",
+            "_ros2_movej",
+            "_ros2_get_current_tcp",
+            "_ros2_config_create_tcp",
+            "_ros2_set_current_tcp",
+            "_ros2_config_delete_tcp",
+        )
         last_warn_ts = 0.0
+        dsr_node = getattr(self.dsr, "g_node", None) if self.dsr is not None else None
+        if dsr_node is None and DR_init is not None:
+            dsr_node = getattr(DR_init, "__dsr__node", None)
         while rclpy.ok() and not self._stop_event.is_set():
             try:
                 names = {name for name, _ in self.get_service_names_and_types()}
             except Exception:
                 names = set()
-            if all(srv in names for srv in expected_srvs):
+            graph_ready = all(srv in names for srv in expected_srvs)
+            clients_ready = True
+            pending_client = ""
+            if graph_ready and self.dsr is not None:
+                for attr in dsr_client_attrs:
+                    client = getattr(self.dsr, attr, None)
+                    if client is not None and hasattr(client, "wait_for_service"):
+                        if not client.wait_for_service(timeout_sec=0.15):
+                            clients_ready = False
+                            pending_client = attr
+                            break
+                if clients_ready and dsr_node is not None:
+                    try:
+                        rclpy.spin_once(dsr_node, timeout_sec=0.05)
+                    except Exception:
+                        pass
+            if graph_ready and clients_ready:
+                self.get_logger().info("[CONTROLLER READY] dsr_controller2 및 DSR 클라이언트 서비스 연결 완료")
                 return True
             now = time.monotonic()
             if now - last_warn_ts >= 3.0:
                 last_warn_ts = now
-                msg = f"dsr_bringup2 컨트롤러 서비스({expected_srvs[0]} 등) 연결 대기 중입니다..."
+                detail = f"클라이언트 대기({pending_client})" if pending_client else expected_srvs[0]
+                msg = f"dsr_bringup2 컨트롤러 서비스({detail}) 연결 대기 중입니다..."
                 self.get_logger().warning(msg)
                 self._publish_status("WAITING_ROBOT", msg)
-            time.sleep(0.5)
+            time.sleep(0.3)
         return False
 
     def motion_loop(self) -> None:
         if not self.dry_run and self.dsr is not None:
             if not self._wait_for_dsr_controller():
                 return
+            self.get_logger().info("[STARTUP] gateball_tcp 등록·활성화 확인 시작...")
             # motion.py와 동일하게 AUTONOMOUS 전환 전 TCP(Z=238mm)를 먼저 등록·활성화하고 전환 후 재검증
             tcp_ok = self._ensure_gateball_tcp(register_if_needed=True, force=True)
             try:
@@ -1133,9 +1220,15 @@ class MotionControlNode(Node):
             self.dsr.set_accx(200.0, 60.0)
             try:
                 posj = self.dsr.get_current_posj()
-                is_singularity = bool(posj and abs(posj[1]) < 5.0 and abs(posj[2]) < 5.0 and abs(posj[4]) < 5.0)
+                has_posj = isinstance(posj, (list, tuple)) and len(posj) >= 6
+                is_singularity = bool(has_posj and abs(posj[1]) < 5.0 and abs(posj[2]) < 5.0 and abs(posj[4]) < 5.0)
                 already_home = bool(
-                    posj and all(abs(float(posj[i]) - float(self.home_joint[i])) < 1.5 for i in range(6))
+                    has_posj and all(abs(float(posj[i]) - float(self.home_joint[i])) < 1.5 for i in range(6))
+                )
+                self.get_logger().info(
+                    f"[STARTUP HOME CHECK] tcp_ok={tcp_ok}, has_posj={has_posj}, "
+                    f"already_home={already_home}, is_singularity={is_singularity}, "
+                    f"posj={[round(float(x), 2) for x in posj[:6]] if has_posj else posj}"
                 )
                 if tcp_ok and ((self._move_home_on_startup and not already_home) or is_singularity):
                     if not is_singularity:
