@@ -1,0 +1,1 @@
+/home/ubuntu/gateball/cobot2_ws/build/dsr_moveit_config_a0912/ament_cmake_core/dsr_moveit_config_a0912Config-version.cmake

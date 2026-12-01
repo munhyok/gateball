@@ -1,0 +1,1 @@
+/home/ubuntu/gateball/cobot2_ws/build/od_msg/rosidl_generator_cpp/od_msg/msg/rosidl_generator_cpp__visibility_control.hpp

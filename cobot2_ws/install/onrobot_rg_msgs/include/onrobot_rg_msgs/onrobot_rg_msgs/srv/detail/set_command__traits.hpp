@@ -1,0 +1,1 @@
+/home/ubuntu/gateball/cobot2_ws/build/onrobot_rg_msgs/rosidl_generator_cpp/onrobot_rg_msgs/srv/detail/set_command__traits.hpp

@@ -1,0 +1,1 @@
+/home/ubuntu/gateball/cobot2_ws/build/dsr_msgs2/rosidl_generator_rs/dsr_msgs2/rust/src/action.rs

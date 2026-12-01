@@ -1,0 +1,1 @@
+/home/ubuntu/gateball/cobot2_ws/build/gateball_msgs/rosidl_cmake/rosidl_cmake_export_typesupport_targets-extras.cmake

@@ -1,0 +1,1 @@
+/home/ubuntu/gateball/cobot2_ws/build/gateball_msgs/rosidl_generator_c/gateball_msgs/action/strike_ball.h

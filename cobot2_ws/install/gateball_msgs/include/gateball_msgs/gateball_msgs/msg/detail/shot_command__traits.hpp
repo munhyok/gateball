@@ -1,0 +1,1 @@
+/home/ubuntu/gateball/cobot2_ws/build/gateball_msgs/rosidl_generator_cpp/gateball_msgs/msg/detail/shot_command__traits.hpp

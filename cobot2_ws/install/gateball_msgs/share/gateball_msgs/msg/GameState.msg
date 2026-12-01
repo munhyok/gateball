@@ -1,0 +1,1 @@
+/home/ubuntu/gateball/cobot2_ws/src/gateball_msgs/msg/GameState.msg

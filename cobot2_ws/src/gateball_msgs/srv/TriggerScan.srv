@@ -1,0 +1,6 @@
+string game_id
+string scan_trigger
+---
+bool success
+string scan_id
+string message

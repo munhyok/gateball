@@ -1,0 +1,1 @@
+/home/ubuntu/gateball/cobot2_ws/build/gateball_msgs/rosidl_typesupport_fastrtps_cpp/gateball_msgs/msg/rosidl_typesupport_fastrtps_cpp__visibility_control.h

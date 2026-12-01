@@ -1,0 +1,1 @@
+controller_manager:dsr_bringup2:dsr_controller2:dsr_description2:joint_state_publisher:onrobot_rg_control:onrobot_rg_description:onrobot_rg_msgs:rclpy:realsense2_camera:realsense2_description:robot_state_publisher:ros2launch:rviz2:sensor_msgs:tf2_ros:xacro

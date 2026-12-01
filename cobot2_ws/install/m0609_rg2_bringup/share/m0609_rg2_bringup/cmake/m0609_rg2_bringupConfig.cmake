@@ -1,0 +1,1 @@
+/home/ubuntu/gateball/cobot2_ws/build/m0609_rg2_bringup/ament_cmake_core/m0609_rg2_bringupConfig.cmake

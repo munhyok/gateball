@@ -1,0 +1,1 @@
+/home/ubuntu/gateball/cobot2_ws/build/dsr_moveit_config_r100_m1509_dual/ament_cmake_environment_hooks/local_setup.bash

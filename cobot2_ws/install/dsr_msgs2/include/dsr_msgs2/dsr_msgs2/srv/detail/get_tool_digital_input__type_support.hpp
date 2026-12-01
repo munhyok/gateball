@@ -1,0 +1,1 @@
+/home/ubuntu/gateball/cobot2_ws/build/dsr_msgs2/rosidl_generator_cpp/dsr_msgs2/srv/detail/get_tool_digital_input__type_support.hpp

@@ -1,0 +1,1 @@
+/home/ubuntu/gateball/cobot2_ws/build/onrobot_rg_msgs/rosidl_typesupport_introspection_cpp/onrobot_rg_msgs/srv/detail/set_command__rosidl_typesupport_introspection_cpp.hpp

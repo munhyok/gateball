@@ -1,0 +1,1 @@
+/home/ubuntu/gateball/cobot2_ws/build/dsr_msgs2/rosidl_cmake/rosidl_cmake-extras.cmake

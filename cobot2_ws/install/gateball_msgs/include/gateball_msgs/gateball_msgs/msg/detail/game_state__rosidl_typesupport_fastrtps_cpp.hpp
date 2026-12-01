@@ -1,0 +1,1 @@
+/home/ubuntu/gateball/cobot2_ws/build/gateball_msgs/rosidl_typesupport_fastrtps_cpp/gateball_msgs/msg/detail/game_state__rosidl_typesupport_fastrtps_cpp.hpp

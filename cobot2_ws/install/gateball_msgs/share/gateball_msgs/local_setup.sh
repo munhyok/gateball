@@ -1,0 +1,1 @@
+/home/ubuntu/gateball/cobot2_ws/build/gateball_msgs/ament_cmake_environment_hooks/local_setup.sh

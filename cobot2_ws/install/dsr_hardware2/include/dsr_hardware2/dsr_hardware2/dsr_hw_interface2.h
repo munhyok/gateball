@@ -1,0 +1,1 @@
+/home/ubuntu/gateball/cobot2_ws/src/doosan-robot2/dsr_hardware2/include/dsr_hardware2/dsr_hw_interface2.h

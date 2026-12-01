@@ -1,0 +1,1 @@
+/home/ubuntu/gateball/cobot2_ws/build/onrobot_rg_msgs/rosidl_typesupport_fastrtps_cpp/onrobot_rg_msgs/srv/detail/gripper_pose__rosidl_typesupport_fastrtps_cpp.hpp

@@ -1,0 +1,1 @@
+/home/ubuntu/gateball/cobot2_ws/build/gateball_msgs/rosidl_generator_c/gateball_msgs/msg/detail/field_scan__type_support.h

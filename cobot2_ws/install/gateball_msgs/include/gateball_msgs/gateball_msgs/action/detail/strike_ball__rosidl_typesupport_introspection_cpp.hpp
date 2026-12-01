@@ -1,0 +1,1 @@
+/home/ubuntu/gateball/cobot2_ws/build/gateball_msgs/rosidl_typesupport_introspection_cpp/gateball_msgs/action/detail/strike_ball__rosidl_typesupport_introspection_cpp.hpp

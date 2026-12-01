@@ -1,0 +1,1 @@
+/home/ubuntu/gateball/cobot2_ws/build/gateball_msgs/rosidl_typesupport_introspection_c/gateball_msgs/srv/detail/trigger_scan__rosidl_typesupport_introspection_c.h

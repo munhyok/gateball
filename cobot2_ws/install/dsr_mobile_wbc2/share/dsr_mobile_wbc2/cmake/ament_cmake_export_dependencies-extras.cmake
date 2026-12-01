@@ -1,0 +1,1 @@
+/home/ubuntu/gateball/cobot2_ws/build/dsr_mobile_wbc2/ament_cmake_export_dependencies/ament_cmake_export_dependencies-extras.cmake

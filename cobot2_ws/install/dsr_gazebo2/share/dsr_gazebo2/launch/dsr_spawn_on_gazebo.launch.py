@@ -1,0 +1,1 @@
+/home/ubuntu/gateball/cobot2_ws/src/doosan-robot2/dsr_gazebo2/launch/dsr_spawn_on_gazebo.launch.py

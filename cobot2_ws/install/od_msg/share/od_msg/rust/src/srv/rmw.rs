@@ -1,0 +1,1 @@
+/home/ubuntu/gateball/cobot2_ws/build/od_msg/rosidl_generator_rs/od_msg/rust/src/srv/rmw.rs

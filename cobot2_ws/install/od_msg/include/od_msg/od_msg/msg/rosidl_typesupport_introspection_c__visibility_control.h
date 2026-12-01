@@ -1,0 +1,1 @@
+/home/ubuntu/gateball/cobot2_ws/build/od_msg/rosidl_typesupport_introspection_c/od_msg/msg/rosidl_typesupport_introspection_c__visibility_control.h

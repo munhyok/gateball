@@ -1,0 +1,1 @@
+/home/ubuntu/gateball/cobot2_ws/build/dsr_msgs2/rosidl_generator_c/dsr_msgs2/srv/detail/set_output_register_bit__struct.h

@@ -1,0 +1,1 @@
+/home/ubuntu/gateball/cobot2_ws/build/dsr_hardware2/ament_cmake_core/dsr_hardware2Config-version.cmake
