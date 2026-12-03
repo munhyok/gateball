@@ -102,6 +102,16 @@
             "nested_type_name": ""
           },
           "default_value": ""
+        },
+        {
+          "name": "difficulty",
+          "type": {
+            "type_id": 17,
+            "capacity": 0,
+            "string_capacity": 0,
+            "nested_type_name": ""
+          },
+          "default_value": ""
         }
       ]
     },
@@ -110,7 +120,7 @@
   "type_hashes": [
     {
       "type_name": "gateball_msgs/msg/GameState",
-      "hash_string": "RIHS01_36c6129d42a3f12ca3d8945c40d1b840210c247ae4da96d634eab29ce204ed97"
+      "hash_string": "RIHS01_9643f6463f04573ec91b6e84e5e0070ac9186216295d342dd4070380d1ad2947"
     }
   ]
 }

@@ -52,6 +52,7 @@ struct GameState_
       this->white_score = 0l;
       this->red_gate_progress = 0l;
       this->white_gate_progress = 0l;
+      this->difficulty = "";
     }
   }
 
@@ -60,7 +61,8 @@ struct GameState_
     game_mode(_alloc),
     status(_alloc),
     current_player_id(_alloc),
-    current_player_type(_alloc)
+    current_player_type(_alloc),
+    difficulty(_alloc)
   {
     if (rosidl_runtime_cpp::MessageInitialization::ALL == _init ||
       rosidl_runtime_cpp::MessageInitialization::ZERO == _init)
@@ -75,6 +77,7 @@ struct GameState_
       this->white_score = 0l;
       this->red_gate_progress = 0l;
       this->white_gate_progress = 0l;
+      this->difficulty = "";
     }
   }
 
@@ -109,6 +112,9 @@ struct GameState_
   using _white_gate_progress_type =
     int32_t;
   _white_gate_progress_type white_gate_progress;
+  using _difficulty_type =
+    std::basic_string<char, std::char_traits<char>, typename std::allocator_traits<ContainerAllocator>::template rebind_alloc<char>>;
+  _difficulty_type difficulty;
 
   // setters for named parameter idiom
   Type & set__game_id(
@@ -169,6 +175,12 @@ struct GameState_
     const int32_t & _arg)
   {
     this->white_gate_progress = _arg;
+    return *this;
+  }
+  Type & set__difficulty(
+    const std::basic_string<char, std::char_traits<char>, typename std::allocator_traits<ContainerAllocator>::template rebind_alloc<char>> & _arg)
+  {
+    this->difficulty = _arg;
     return *this;
   }
 
@@ -242,6 +254,9 @@ struct GameState_
       return false;
     }
     if (this->white_gate_progress != other.white_gate_progress) {
+      return false;
+    }
+    if (this->difficulty != other.difficulty) {
       return false;
     }
     return true;

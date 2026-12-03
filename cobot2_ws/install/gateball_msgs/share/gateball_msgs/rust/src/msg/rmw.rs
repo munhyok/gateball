@@ -194,6 +194,11 @@ pub struct GameState {
     #[allow(missing_docs)]
     pub white_gate_progress: i32,
 
+
+    // This member is not documented.
+    #[allow(missing_docs)]
+    pub difficulty: rosidl_runtime_rs::String,
+
 }
 
 

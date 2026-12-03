@@ -95,6 +95,13 @@ inline void to_flow_style_yaml(
   {
     out << "white_gate_progress: ";
     rosidl_generator_traits::value_to_yaml(msg.white_gate_progress, out);
+    out << ", ";
+  }
+
+  // member: difficulty
+  {
+    out << "difficulty: ";
+    rosidl_generator_traits::value_to_yaml(msg.difficulty, out);
   }
   out << "}";
 }  // NOLINT(readability/fn_size)
@@ -200,6 +207,16 @@ inline void to_block_style_yaml(
     }
     out << "white_gate_progress: ";
     rosidl_generator_traits::value_to_yaml(msg.white_gate_progress, out);
+    out << "\n";
+  }
+
+  // member: difficulty
+  {
+    if (indentation > 0) {
+      out << std::string(indentation, ' ');
+    }
+    out << "difficulty: ";
+    rosidl_generator_traits::value_to_yaml(msg.difficulty, out);
     out << "\n";
   }
 }  // NOLINT(readability/fn_size)

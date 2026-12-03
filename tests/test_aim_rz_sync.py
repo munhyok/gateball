@@ -24,7 +24,7 @@ try:
 except ImportError:
     HAS_ROS_RUNTIME = False
 
-from gateball_gui.gesture_worker import GestureWorker  # noqa: E402
+from gateball_gui.gesture_worker import GestureWorker, LeftJoystickController, MAX_RZ_DEG  # noqa: E402
 
 
 class AimRzSyncTests(unittest.TestCase):
@@ -85,12 +85,35 @@ class AimRzSyncTests(unittest.TestCase):
 
     def test_gesture_worker_silent_vs_emitting_zero_reset(self):
         worker = GestureWorker()
-        worker.reset_rz_zero(emit_signal=False)
+        ep0 = worker.current_rz_epoch()
+        worker.left.angle = -35.0
+        ep1 = worker.reset_rz_zero(emit_signal=False)
         self.assertTrue(worker._zero_silent_requested.is_set())
         self.assertFalse(worker._zero_requested.is_set())
+        self.assertEqual(worker.left.angle, 0.0)
+        self.assertEqual(ep1, ep0 + 1)
 
-        worker.reset_rz_zero(emit_signal=True)
+        ep2 = worker.reset_rz_zero(emit_signal=True)
         self.assertTrue(worker._zero_requested.is_set())
+        self.assertEqual(ep2, ep1 + 1)
+
+    def test_left_joystick_supports_plus_minus_150_deg(self):
+        self.assertEqual(MAX_RZ_DEG, 150.0)
+        ctrl = LeftJoystickController()
+        t = 0.0
+        ctrl.update(0.08, 0.52, "OPEN", t)  # enter RZ left
+        for _ in range(180):
+            t += 0.06
+            ctrl.update(0.08, 0.52, "OPEN", t)
+        self.assertEqual(ctrl.angle, -150.0)
+
+        ctrl = LeftJoystickController()
+        t = 0.0
+        ctrl.update(0.45, 0.52, "OPEN", t)  # enter RZ right
+        for _ in range(180):
+            t += 0.06
+            ctrl.update(0.45, 0.52, "OPEN", t)
+        self.assertEqual(ctrl.angle, 150.0)
 
     def test_sync_hooks_and_syntax_across_modules(self):
         turn_src = (ROOT / "gameqt" / "pys" / "turn_rules_mixin.py").read_text(encoding="utf-8")
@@ -109,6 +132,7 @@ class AimRzSyncTests(unittest.TestCase):
         self.assertIn("z_min_limit_mm: 250.0", cfg_src)
         self.assertIn("lift_z_mm: 550.0", cfg_src)
         self.assertIn("max_swing_ry_deg: 12.0", cfg_src)
+        self.assertIn("rz_limit_deg: 150.0", cfg_src)
 
         bridge_src = (GUI_DIR / "gateball_gui" / "ros_bridge.py").read_text(encoding="utf-8")
         ast.parse(bridge_src)

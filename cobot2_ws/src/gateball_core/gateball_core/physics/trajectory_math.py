@@ -664,7 +664,7 @@ SOLO_BALL_R_MM = 4.0
 SOLO_POST_HALF_SPAN_MM = 16.0
 SOLO_POST_CLEAR_MM = 10.0
 SOLO_MAX_ENTRY_DEG = 55.0
-SOLO_EXIT_NORMAL_MM = 40.0
+SOLO_EXIT_NORMAL_MM = 52.0
 SOLO_PARK_LIMIT_MM = 199.0
 
 
@@ -752,7 +752,7 @@ def plan_gateball_geometry_target(
             return False
         for c, u, n in gmap.values():
             v = _solo_sub(p, c)
-            if abs(_solo_dot(v, u)) < 42.0 and abs(_solo_dot(v, n)) < 36.0:
+            if abs(_solo_dot(v, u)) < 42.0 and abs(_solo_dot(v, n)) < 42.0:
                 return False
         if plants and not check_arena_plants_clearance(p[0], p[1], plants)[0]:
             return False
@@ -823,7 +823,7 @@ def plan_gateball_geometry_target(
     side = 1.0 if norm >= 0.0 else -1.0
     candidates = []
     for s in (side, -side):
-        for offset in (45.0, 60.0, 80.0, 100.0):
+        for offset in (50.0, 65.0, 85.0, 105.0):
             for lateral in (0.0, -12.0, 12.0, -24.0, 24.0, -36.0, 36.0):
                 p = (c[0] + s * offset * n[0] + lateral * u[0], c[1] + s * offset * n[1] + lateral * u[1])
                 if not parking_ok(p) or not segment_ok(b, p):

@@ -8,3 +8,4 @@ int32 red_score
 int32 white_score
 int32 red_gate_progress
 int32 white_gate_progress
+string difficulty

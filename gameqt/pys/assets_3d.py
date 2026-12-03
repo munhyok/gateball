@@ -8,7 +8,7 @@ from ply_builder import ASSET_SPEC_VERSION, build_court_plys
 
 def ensure_latest_3d_assets(base_dir: str):
     stamp_path = os.path.join(base_dir, ".asset_spec_version")
-    required = ["gate_1.ply", "gate_2.ply", "gate_3.ply", "goal_pole.ply", "ball_white.ply"]
+    required = ["gate_1.ply", "gate_2.ply", "gate_3.ply", "goal_pole.ply", "ball_white.ply", "ball_orange.ply"]
     if os.path.exists(stamp_path) and all(os.path.exists(os.path.join(base_dir, f)) for f in required):
         try:
             with open(stamp_path, "r", encoding="utf-8") as fp:

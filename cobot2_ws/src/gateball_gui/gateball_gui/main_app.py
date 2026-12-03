@@ -37,7 +37,7 @@ from PyQt5.QtWidgets import (
     QWidget,
 )
 
-from gateball_gui.gesture_worker import GestureWorker
+from gateball_gui.gesture_worker import GestureWorker, MAX_RZ_DEG
 from gateball_gui.native_hud import NativeHUD
 from gateball_gui.ros_bridge import RosBridgeThread
 from gateball_gui.ui.dashboard_view import DashboardWidget
@@ -202,6 +202,8 @@ def _launch_integrated_game_window(dock_stylesheet: str = "", sim_mode: bool = F
             self._pending_ai_shot = None
             self._align_requested_in_rolling = False
             self._last_announced_turn = None
+            self._last_ros_phase = ""
+            self._hazard_paused = False
             self._robot_rz_deg: Optional[float] = None
             self._robot_is_jogging: bool = False
             self._aligned_base_aim_deg: Optional[float] = None
@@ -214,6 +216,8 @@ def _launch_integrated_game_window(dock_stylesheet: str = "", sim_mode: bool = F
             self._shared_rz_cmd = 0.0
             self._last_kb_pub_ts = 0.0
             self._last_gesture_rz_val: Optional[float] = 0.0
+            self._expected_rz_epoch = 0
+            self._awaiting_robot_sync_until = 0.0
 
             self.rokey_dock = QDockWidget("ROKEY AI 캐스터 & 음성 대시보드", self)
             self.rokey_dock.setObjectName("rokey_dock")
@@ -403,7 +407,7 @@ def _launch_integrated_game_window(dock_stylesheet: str = "", sim_mode: bool = F
 
         def _wire_gesture_signals(self) -> None:
             self.gesture_worker.frame_ready.connect(self._on_gesture_frame_ready)
-            self.gesture_worker.rz_changed.connect(self._on_gesture_rz_for_ui)
+            self.gesture_worker.rz_changed_epoch.connect(self._on_gesture_rz_epoch_for_ui)
             self.gesture_worker.swing_triggered.connect(self.ros_bridge.publish_gesture_swing)
             self.gesture_worker.swing_triggered.connect(self._on_gesture_swing_for_ui)
             self.gesture_worker.error_occurred.connect(
@@ -440,7 +444,18 @@ def _launch_integrated_game_window(dock_stylesheet: str = "", sim_mode: bool = F
 
         def _on_recover_home_requested(self) -> None:
             if hasattr(self, "gesture_worker"):
-                self.gesture_worker.clear_alerts_for_recover()
+                self._expected_rz_epoch = self.gesture_worker.clear_alerts_for_recover()
+                self._last_gesture_rz_val = 0.0
+            if (
+                getattr(self, "turn_phase", "") in ("AIMING", "ROBOT_APPROACH")
+                and getattr(self, "current_turn_type", "HUMAN") != "AI_BOT"
+                and hasattr(self, "_suggest_aim_angle_to_next_target")
+            ):
+                human_stage = int(getattr(self, "next_target_stage", 1))
+                gate_aim = self._suggest_aim_angle_to_next_target(self.locked_ball_xy_mm, target_stage=human_stage)
+                self.aim_yaw_deg = gate_aim
+                self._aim_dirty = True
+                self._reset_aim_zero_reference(gate_aim)
             if hasattr(self, "ros_bridge"):
                 self.ros_bridge.publish_recover_home()
             self._on_robot_status_received("MOVING", "안전 홈 복귀(R) 요청 발행")
@@ -502,13 +517,14 @@ def _launch_integrated_game_window(dock_stylesheet: str = "", sim_mode: bool = F
             self._last_gesture_rz_val = 0.0
             self._target_robot_aim_deg = None
             self._robot_is_jogging = False
+            self._awaiting_robot_sync_until = 0.0
             if hasattr(self, "gesture_worker"):
-                self.gesture_worker.reset_rz_zero(emit_signal=False)
+                self._expected_rz_epoch = self.gesture_worker.reset_rz_zero(emit_signal=False)
 
         def _on_manual_rz_zero_requested(self) -> None:
             self._last_gesture_rz_val = 0.0
             if hasattr(self, "gesture_worker"):
-                self.gesture_worker.reset_rz_zero(emit_signal=False)
+                self._expected_rz_epoch = self.gesture_worker.reset_rz_zero(emit_signal=False)
 
         def _on_align_robot_to_ball(self) -> None:
             if not hasattr(self, "ros_bridge"):
@@ -528,6 +544,11 @@ def _launch_integrated_game_window(dock_stylesheet: str = "", sim_mode: bool = F
             self.ros_bridge.publish_align_request(aim_deg, ball_xy_mm=ball_xy, surface_z_mm=surf_z)
             self._on_robot_status_received("MOVING", f"공 뒤 정렬 요청 ({aim_deg:.1f}°)")
 
+        def _on_gesture_rz_epoch_for_ui(self, rz_val: float, epoch: int) -> None:
+            if int(epoch) != int(getattr(self, "_expected_rz_epoch", 0)):
+                return
+            self._on_gesture_rz_for_ui(rz_val)
+
         def _on_gesture_rz_for_ui(self, rz_val: float) -> None:
             val = float(rz_val)
             prev = self._last_gesture_rz_val
@@ -541,10 +562,11 @@ def _launch_integrated_game_window(dock_stylesheet: str = "", sim_mode: bool = F
                 return
             now = time.monotonic()
             self._last_input_aim_ts = now
+            self._awaiting_robot_sync_until = now + 1.2
             self._target_robot_aim_deg = None
             new_cmd = self._shared_rz_cmd + delta
             if self._aligned_base_aim_deg is not None:
-                new_cmd = max(-45.0, min(45.0, new_cmd))
+                new_cmd = max(-MAX_RZ_DEG, min(MAX_RZ_DEG, new_cmd))
             applied_delta = new_cmd - self._shared_rz_cmd
             self._shared_rz_cmd = new_cmd
             if abs(applied_delta) >= 1e-4:
@@ -558,6 +580,7 @@ def _launch_integrated_game_window(dock_stylesheet: str = "", sim_mode: bool = F
                 self.ros_bridge.publish_gesture_rz(self._shared_rz_cmd)
 
         def _on_robot_aim_received(self, rz_deg: float, aim_deg: float, jogging: bool, aligned: bool) -> None:
+            was_jogging = bool(getattr(self, "_robot_is_jogging", False))
             self._robot_rz_deg = float(rz_deg)
             self._robot_is_jogging = bool(jogging)
             now = time.monotonic()
@@ -566,9 +589,16 @@ def _launch_integrated_game_window(dock_stylesheet: str = "", sim_mode: bool = F
                 return
             if getattr(self, "turn_phase", "") != "AIMING" or getattr(self, "current_turn_type", "HUMAN") != "HUMAN":
                 return
+            if was_jogging and not self._robot_is_jogging:
+                self._awaiting_robot_sync_until = 0.0
             held = getattr(self, "_held_actions", set())
-            input_busy = bool({"aim_l", "aim_r"} & held) or (now - self._last_input_aim_ts) < 0.35
+            input_busy = (
+                bool({"aim_l", "aim_r"} & held)
+                or (now - self._last_input_aim_ts) < 0.65
+                or now < getattr(self, "_awaiting_robot_sync_until", 0.0)
+            )
             if jogging or input_busy:
+                self._target_robot_aim_deg = None
                 return
             self._target_robot_aim_deg = float(aim_deg) % 360.0
 
@@ -578,10 +608,11 @@ def _launch_integrated_game_window(dock_stylesheet: str = "", sim_mode: bool = F
             now = time.monotonic()
             self._last_kb_aim_ts = now
             self._last_input_aim_ts = now
+            self._awaiting_robot_sync_until = now + 1.2
             self._target_robot_aim_deg = None
             new_cmd = self._shared_rz_cmd - float(aim_delta_deg)
             if self._aligned_base_aim_deg is not None:
-                new_cmd = max(-45.0, min(45.0, new_cmd))
+                new_cmd = max(-MAX_RZ_DEG, min(MAX_RZ_DEG, new_cmd))
                 self.aim_yaw_deg = (self._aligned_base_aim_deg - new_cmd) % 360.0
                 self._aim_dirty = True
             self._shared_rz_cmd = new_cmd
@@ -623,6 +654,19 @@ def _launch_integrated_game_window(dock_stylesheet: str = "", sim_mode: bool = F
                         pending["ready_at"] = time.monotonic() + 2.0
                 elif self._robot_state in ("BLOCKED", "ERROR"):
                     self._pending_ai_shot = None
+                    if (
+                        self._robot_state == "BLOCKED"
+                        and getattr(self, "turn_phase", "") in ("AIMING", "ROBOT_APPROACH")
+                        and "중단" not in str(message or "")
+                        and hasattr(self, "_enter_phase_hazard_hold")
+                    ):
+                        hazard = self._build_robot_block_hazard_info(message)
+                        if hasattr(self, "_is_ai_turn") and self._is_ai_turn():
+                            self.turn_number += 1
+                            if hasattr(self, "_update_rule_board_ui"):
+                                self._update_rule_board_ui()
+                        self._enter_phase_hazard_hold(hazard)
+                        return
                     if hasattr(self, "lbl_top_banner"):
                         self.lbl_top_banner.setText(f"⛔ 로봇 이동 불가: {message}")
                         self.lbl_top_banner.show()
@@ -675,11 +719,44 @@ def _launch_integrated_game_window(dock_stylesheet: str = "", sim_mode: bool = F
             else:
                 self._set_rokey_bubbles("idle", self.IDLE_PROMPT_TEXT)
 
+        def _build_robot_block_hazard_info(self, message: str) -> dict:
+            ball_xy = tuple(getattr(self, "locked_ball_xy_mm", (0.0, 0.0)))
+            prev_xy = getattr(self, "_prev_turn_ball_xy_mm", None)
+            if hasattr(self, "_check_ball_hazard_and_recommend"):
+                hazard = self._check_ball_hazard_and_recommend(ball_xy, prev_xy)
+                if hazard.get("is_hazard"):
+                    return hazard
+            bx, by = float(ball_xy[0]), float(ball_xy[1])
+            norm = math.hypot(bx, by)
+            ux, uy = (-bx / norm, -by / norm) if norm > 1e-3 else (0.0, 1.0)
+            drop_xy = (0.0, 0.0)
+            for step in (45.0, 75.0, 110.0, 150.0):
+                cx = max(-185.0, min(185.0, bx + step * ux))
+                cy = max(-185.0, min(185.0, by + step * uy))
+                ok = True
+                if hasattr(self, "_is_point_safe_for_robot"):
+                    ok, _ = self._is_point_safe_for_robot(cx, cy)
+                if ok:
+                    drop_xy = (round(cx, 1), round(cy, 1))
+                    break
+            return {
+                "is_hazard": True,
+                "reason": str(message or "로봇 안전/작업범위 불가 위치"),
+                "drop_xy": drop_xy,
+                "prev_xy": prev_xy,
+            }
+
         def _on_phase_changed(self, new_phase: str) -> None:
             self._sync_gesture_lock()
+            was_hazard = (getattr(self, "_last_ros_phase", "") == "HAZARD_HOLD") or bool(
+                getattr(self, "_hazard_paused", False)
+            )
+            self._last_ros_phase = str(new_phase or "")
             if new_phase == "SWINGING":
                 self._robot_shot_done = False
             elif new_phase == "HAZARD_HOLD":
+                self._pending_ai_shot = None
+                self._hazard_paused = True
                 info = getattr(self, "_active_hazard_info", None) or {}
                 reason = info.get("reason", "장애물 근처")
                 rx, ry = info.get("drop_xy", self.locked_ball_xy_mm)
@@ -687,21 +764,42 @@ def _launch_integrated_game_window(dock_stylesheet: str = "", sim_mode: bool = F
                 self._on_robot_status_received("SAFETY_BLOCK", f"{reason} 접근 대기")
                 self._set_rokey_bubbles("error", msg, tag="⚠ 충돌 방지 대기")
                 self.rokey_dashboard.append_log("안전 대기", msg)
+                self._publish_current_state("PAUSED")
             elif new_phase == "ROBOT_APPROACH":
                 if getattr(self, "current_turn_type", "HUMAN") != "AI_BOT":
+                    self._hazard_paused = False
                     if self._align_requested_in_rolling:
                         self._align_requested_in_rolling = False
                     elif hasattr(self, "ros_bridge"):
                         gid = self._current_game_id()
                         self._publish_snapshot(gid, scan_trigger="ROBOT_APPROACH")
+                        self._publish_current_state("PLAYING")
                         self._on_align_robot_to_ball()
             elif new_phase == "AIMING":
+                self._ball_hold_ts = time.monotonic()
+                if self._aligned_base_aim_deg is not None and self._robot_approach_ready:
+                    self.aim_yaw_deg = self._aligned_base_aim_deg
                 self._reset_aim_zero_reference(
                     self._aligned_base_aim_deg if self._aligned_base_aim_deg is not None else self.aim_yaw_deg
                 )
-                self._aim_dirty = False
+                self._aim_dirty = self._aligned_base_aim_deg is not None and self._robot_approach_ready
+                if was_hazard:
+                    self._hazard_paused = False
+                    if hasattr(self, "ros_bridge"):
+                        gid = self._current_game_id()
+                        self._publish_snapshot(gid, scan_trigger="HAZARD_CLEARED")
+                        self._publish_current_state("PLAYING")
+                    if self._is_ai_turn():
+                        self._on_robot_status_received("IDLE", "공 재위치 확인 완료 — AI 샷 계산 중")
+                        self._set_rokey_bubbles(
+                            "thinking",
+                            "공 재위치 확인 완료! 로봇이 새 위치로 이동을 준비합니다...",
+                            tag="🤖 AI 재개",
+                        )
+                    self.rokey_dashboard.append_log("안전 해제", "공 재위치 확인 완료 — 경기를 재개합니다.")
                 self._announce_turn_if_changed()
             elif new_phase == "GAME_CLEAR":
+                self._hazard_paused = False
                 self._publish_current_state("FINISHED")
 
         def _on_player_shot_fired(self, aim_yaw_deg: float, from_ai: bool = False, from_gesture: bool = False) -> None:
@@ -712,15 +810,23 @@ def _launch_integrated_game_window(dock_stylesheet: str = "", sim_mode: bool = F
                 self.ros_bridge.publish_gesture_swing(24.0)
 
         def _on_ball_settled_for_ros(self, new_ball_xy) -> None:
-            self.ball_xy_mm = (float(new_ball_xy[0]), float(new_ball_xy[1]))
-            self.ball_found = True
-            self.ever_ball_found = True
-            self.last_valid_ball_xy_mm = self.ball_xy_mm
+            settled_xy = (float(new_ball_xy[0]), float(new_ball_xy[1]))
+            mode = getattr(self, "game_mode", "PRACTICE")
+            is_dual_ai_shot = (mode == "AI_VS_HUMAN") and self._is_ai_turn()
+            if is_dual_ai_shot:
+                self.ai_ball_xy_mm = settled_xy
+                self.ai_ball_found = True
+                self.ai_ever_ball_found = True
+                self.ai_last_valid_ball_xy_mm = settled_xy
+            else:
+                self.ball_xy_mm = settled_xy
+                self.ball_found = True
+                self.ever_ball_found = True
+                self.last_valid_ball_xy_mm = settled_xy
             if not hasattr(self, "ros_bridge"):
                 return
             gid = self._current_game_id()
             self._publish_snapshot(gid, scan_trigger="BALL_SETTLED")
-            mode = getattr(self, "game_mode", "PRACTICE")
             next_is_human = (mode == "PRACTICE") or (
                 mode == "AI_VS_HUMAN" and getattr(self, "current_turn_type", "HUMAN") == "AI_BOT"
             )
@@ -730,9 +836,10 @@ def _launch_integrated_game_window(dock_stylesheet: str = "", sim_mode: bool = F
                 or (mode == "AI_VS_HUMAN" and (self.next_target_stage > 4 or self.ai_target_stage > 4))
             )
             if next_is_human and not cleared:
+                human_xy = tuple(getattr(self, "locked_ball_xy_mm", self.ball_xy_mm))
                 hazard = (
                     self._check_ball_hazard_and_recommend(
-                        self.ball_xy_mm, getattr(self, "_prev_turn_ball_xy_mm", None)
+                        human_xy, getattr(self, "_prev_turn_ball_xy_mm", None)
                     )
                     if hasattr(self, "_check_ball_hazard_and_recommend")
                     else {"is_hazard": False}
@@ -744,13 +851,14 @@ def _launch_integrated_game_window(dock_stylesheet: str = "", sim_mode: bool = F
                         "SAFETY_BLOCK", f"{hazard.get('reason', '장애물')} — 공 이동 대기"
                     )
                     return
-                next_aim = self._suggest_aim_angle_to_next_target(self.ball_xy_mm)
-                surf_z = self._surface_z_mm(self.ball_xy_mm[0], self.ball_xy_mm[1])
+                human_stage = int(getattr(self, "next_target_stage", 1))
+                next_aim = self._suggest_aim_angle_to_next_target(human_xy, target_stage=human_stage)
+                surf_z = self._surface_z_mm(human_xy[0], human_xy[1])
                 self._robot_approach_ready = False
                 self._align_requested_in_rolling = True
                 self._reset_aim_zero_reference(next_aim)
-                self.ros_bridge.publish_align_request(next_aim, ball_xy_mm=self.ball_xy_mm, surface_z_mm=surf_z)
-                self._on_robot_status_received("MOVING", f"리플레이 중 다음 공({self.ball_xy_mm[0]:.0f},{self.ball_xy_mm[1]:.0f})으로 이동 요청")
+                self.ros_bridge.publish_align_request(next_aim, ball_xy_mm=human_xy, surface_z_mm=surf_z)
+                self._on_robot_status_received("MOVING", f"리플레이 중 다음 공({human_xy[0]:.0f},{human_xy[1]:.0f})으로 이동 요청")
 
         def _start_gesture_session(self) -> None:
             if hasattr(self, "gesture_worker"):
@@ -893,7 +1001,14 @@ def _launch_integrated_game_window(dock_stylesheet: str = "", sim_mode: bool = F
                 self._bubble_reset_timer.start(4000)
 
         def open_settings_dialog(self):
-            dlg = SettingsDialog(self.res_text, self.music_volume, self)
+            prev_cam = self._current_cam_settings()
+            dlg = SettingsDialog(
+                self.res_text,
+                self.music_volume,
+                self,
+                cam_settings=prev_cam,
+                on_cam_change=self._apply_cam_settings,
+            )
             layout = dlg.layout()
             if layout is not None:
                 btn_voice = QPushButton(
@@ -932,10 +1047,17 @@ def _launch_integrated_game_window(dock_stylesheet: str = "", sim_mode: bool = F
 
             if dlg.exec_() == QDialog.Accepted:
                 res_str, w, h, new_vol = dlg.selected_settings()
+                cam_cfg = dlg.selected_cam_settings()
                 self.res_text = res_str
                 self.apply_window_size(w, h)
                 self._apply_new_volume(new_vol)
+                self.cam_brightness = int(cam_cfg["brightness"])
+                self.cam_auto_exposure = bool(cam_cfg["auto_exposure"])
+                self.cam_exposure = int(cam_cfg["exposure"])
+                self._apply_cam_settings(cam_cfg)
                 self._save_user_settings()
+            else:
+                self._apply_cam_settings(prev_cam)
 
         def _apply_integrated_window_size(self, game_w: int, game_h: int) -> None:
             screen = QGuiApplication.primaryScreen()
@@ -979,8 +1101,8 @@ def _launch_integrated_game_window(dock_stylesheet: str = "", sim_mode: bool = F
             self.rokey_dashboard.game_id_input.setText(new_id)
             return new_id
 
-        def _fresh_ai_ball_xy(self):
-            """AI_SOLO 모드에서 최신 물리 카메라 프레임(0.5초 이내)으로 공 좌표를 검증합니다."""
+        def _fresh_ai_ball_xy(self, target_color: str = "white"):
+            """AI 턴에서 최신 물리 카메라 프레임(1.5초 이내)으로 공 좌표를 검증합니다."""
             import math
             import cv2
             import numpy as np
@@ -994,6 +1116,12 @@ def _launch_integrated_game_window(dock_stylesheet: str = "", sim_mode: bool = F
                 cameras = cameras[::-1]
             corners = (self.pts, getattr(self, "pts2", []))
             dst = np.float32([[0, 0], [self.warp_size, 0], [self.warp_size, self.warp_size], [0, self.warp_size]])
+            want_orange = str(target_color).lower() == "orange"
+            prior_ref = (
+                getattr(self, "ai_locked_ball_xy_mm", (120.0, -120.0))
+                if want_orange
+                else self.locked_ball_xy_mm
+            )
             detections = {}
             for i, (camera, pts) in enumerate(zip(cameras, corners)):
                 if camera is None or len(pts) != 4:
@@ -1015,18 +1143,29 @@ def _launch_integrated_game_window(dock_stylesheet: str = "", sim_mode: bool = F
                     )
                     if i == 0:
                         xy, found, px, *_ = self._detect_scene(warped, track_gates=False)
+                        if want_orange:
+                            xy = getattr(self, "_latest_c1_orange_xy", prior_ref)
+                            found = bool(getattr(self, "_latest_c1_orange_found", False))
+                            px = getattr(self, "_latest_c1_orange_px", None)
                     else:
                         old_px = getattr(self, "_latest_b2_warp_px", None)
                         try:
                             xy, found, px = self._detect_ball_on_cam2(warped)
                         finally:
                             self._latest_b2_warp_px = old_px
+                        if want_orange:
+                            xy = getattr(self, "_latest_c2_orange_xy", prior_ref)
+                            found = bool(getattr(self, "_latest_c2_orange_found", False))
+                            px = getattr(self, "_latest_c2_orange_px", None)
                         if found:
                             ox, oy = getattr(self, "_cam2_offset_mm", (0.0, 0.0))
                             xy = (float(xy[0]) + ox, float(xy[1]) + oy)
                     if not found or px is None:
                         continue
-                    cam_conf = float(getattr(self, "_last_ball_conf_c2" if i == 1 else "_last_ball_conf_c1", 1.0))
+                    if want_orange:
+                        cam_conf = float(getattr(self, "_last_ai_ball_conf_c2" if i == 1 else "_last_ai_ball_conf_c1", 1.0))
+                    else:
+                        cam_conf = float(getattr(self, "_last_ball_conf_c2" if i == 1 else "_last_ball_conf_c1", 1.0))
                     if cam_conf < 0.42:
                         continue
                     x, y = map(float, xy)
@@ -1046,15 +1185,15 @@ def _launch_integrated_game_window(dock_stylesheet: str = "", sim_mode: bool = F
                         0.5 * (detections[0][1] + detections[1][1]),
                     )
                 else:
-                    d0 = math.dist(detections[0], self.locked_ball_xy_mm)
-                    d1 = math.dist(detections[1], self.locked_ball_xy_mm)
+                    d0 = math.dist(detections[0], prior_ref)
+                    d1 = math.dist(detections[1], prior_ref)
                     if min(d0, d1) > max_diff:
                         return None
                     xy = detections[0] if d0 <= d1 else detections[1]
             else:
                 xy = detections[1] if 1 in detections else detections[0]
             if self.stack.currentWidget() is self.play_page and self.turn_phase == "AIMING":
-                if math.dist(xy, self.locked_ball_xy_mm) > max_diff:
+                if math.dist(xy, prior_ref) > max_diff:
                     return None
             return xy
 
@@ -1063,42 +1202,90 @@ def _launch_integrated_game_window(dock_stylesheet: str = "", sim_mode: bool = F
                 return
             gates = self.locked_gates_pose_mm if self.gates_locked else self.gates_pose_mm
             pole = self.locked_pole_xy_mm if self.gates_locked else self.goal_pole_xy_mm
-            use_locked_ball = (
-                hasattr(self, "play_page")
-                and self.stack.currentWidget() is self.play_page
-                and getattr(self, "turn_phase", "") != "WAIT_SETTLE"
-            )
+            in_play = hasattr(self, "play_page") and self.stack.currentWidget() is self.play_page
+            use_locked_ball = in_play and getattr(self, "turn_phase", "") != "WAIT_SETTLE"
+            is_dual = self.game_mode == "AI_VS_HUMAN"
+            is_ai_now = is_dual and getattr(self, "current_turn_type", "HUMAN") == "AI_BOT"
+
             if use_locked_ball:
-                ball_xy = (
-                    getattr(self, "roll_end_xy_mm", self.locked_ball_xy_mm)
-                    if getattr(self, "turn_phase", "") == "BALL_ROLLING"
-                    else self.locked_ball_xy_mm
-                )
+                if is_ai_now and getattr(self, "turn_phase", "") == "BALL_ROLLING":
+                    ball_xy = self.locked_ball_xy_mm
+                elif getattr(self, "turn_phase", "") == "BALL_ROLLING":
+                    ball_xy = getattr(self, "roll_end_xy_mm", self.locked_ball_xy_mm)
+                else:
+                    ball_xy = self.locked_ball_xy_mm
             else:
                 ball_xy = self.ball_xy_mm
             ball_ok = True if use_locked_ball else self.ball_found
-            if self.game_mode == "AI_SOLO" and hasattr(self, "get_logical_cam_streams"):
+
+            if is_dual:
+                if use_locked_ball:
+                    if is_ai_now and getattr(self, "turn_phase", "") == "BALL_ROLLING":
+                        ai_xy = getattr(self, "roll_end_xy_mm", getattr(self, "ai_locked_ball_xy_mm", (120.0, -120.0)))
+                    else:
+                        ai_xy = getattr(self, "ai_locked_ball_xy_mm", (120.0, -120.0))
+                else:
+                    ai_xy = getattr(self, "ai_ball_xy_mm", (120.0, -120.0))
+                ai_ok = True if use_locked_ball else bool(getattr(self, "ai_ball_found", False))
+            else:
+                ai_xy, ai_ok = (0.0, 0.0), False
+
+            if (self.game_mode == "AI_SOLO" or (is_dual and is_ai_now)) and hasattr(self, "get_logical_cam_streams"):
                 _, real1, _, _, real2, _ = self.get_logical_cam_streams()
                 if real1 or real2:
-                    fresh_xy = self._fresh_ai_ball_xy()
+                    fresh_xy = self._fresh_ai_ball_xy(target_color=("orange" if is_dual else "white"))
                     now_hold = time.monotonic()
                     if fresh_xy is not None:
-                        ball_xy = fresh_xy
-                        ball_ok = True
+                        if is_dual:
+                            ai_xy = fresh_xy
+                            ai_ok = True
+                        else:
+                            ball_xy = fresh_xy
+                            ball_ok = True
                         self._ball_hold_ts = now_hold
                     elif self.turn_phase == "AIMING":
                         # 채/로봇팔 가림 시 엉뚱한 위치를 잡지 않고 직전 고신뢰 확정 좌표로 고정(Occlusion Hold)
-                        known = bool(getattr(self, "ever_ball_found", False) or getattr(self, "ball_found", False))
+                        known = bool(
+                            getattr(self, "ai_ever_ball_found", False) or getattr(self, "ai_ball_found", False)
+                            if is_dual
+                            else (getattr(self, "ever_ball_found", False) or getattr(self, "ball_found", False))
+                        )
                         robot_near = str(getattr(self, "_robot_state", "IDLE")).upper() in (
                             "MOVING", "ALIGNING", "SWINGING", "STRIKING", "EXECUTING", "READY_FOR_GESTURE"
                         )
                         hold_age = now_hold - float(getattr(self, "_ball_hold_ts", 0.0) or 0.0)
                         if known and (robot_near or hold_age <= 12.0 or getattr(self, "_pending_ai_shot", None) is not None):
-                            ball_xy = self.locked_ball_xy_mm
-                            ball_ok = True
+                            if is_dual:
+                                ai_xy = getattr(self, "ai_locked_ball_xy_mm", (120.0, -120.0))
+                                ai_ok = True
+                            else:
+                                ball_xy = self.locked_ball_xy_mm
+                                ball_ok = True
                         else:
-                            ball_ok = False
+                            if is_dual:
+                                ai_ok = False
+                            else:
+                                ball_ok = False
+
             surf_z = self._surface_z_mm(ball_xy[0], ball_xy[1]) if ball_ok else 0.0
+            if is_dual:
+                ai_z = self._surface_z_mm(ai_xy[0], ai_xy[1]) if ai_ok else 0.0
+                balls_payload = [
+                    {"ball_id": "b_white", "color": "WHITE", "xy": ball_xy, "z": surf_z, "found": ball_ok},
+                    {"ball_id": "b_red", "color": "ORANGE", "xy": ai_xy, "z": ai_z, "found": ai_ok},
+                ]
+                self.ros_bridge.publish_field_scan(
+                    game_id=game_id,
+                    ball_xy_mm=ball_xy,
+                    ball_found=ball_ok,
+                    gates_pose_mm=gates,
+                    pole_xy_mm=pole,
+                    scan_trigger=scan_trigger,
+                    ball_surface_z_mm=surf_z,
+                    balls=balls_payload,
+                )
+                return
+
             self.ros_bridge.publish_field_scan(
                 game_id=game_id,
                 ball_xy_mm=ball_xy,
@@ -1115,6 +1302,7 @@ def _launch_integrated_game_window(dock_stylesheet: str = "", sim_mode: bool = F
             gid = self._current_game_id()
             p_type = self.current_turn_type if self.game_mode in ("AI_VS_HUMAN", "AI_SOLO") else "HUMAN"
             p_id = "bot_m0609" if p_type == "AI_BOT" else "player_1"
+            diff = str(getattr(self, "ai_difficulty", "NORMAL") or "NORMAL").upper()
             sig = (
                 gid,
                 self.game_mode,
@@ -1125,6 +1313,7 @@ def _launch_integrated_game_window(dock_stylesheet: str = "", sim_mode: bool = F
                 int(self.next_target_stage),
                 int(self.ai_score),
                 int(self.ai_target_stage),
+                diff,
             )
             now = time.monotonic()
             if sig == self._last_state_sig and (now - getattr(self, "_last_state_pub_ts", 0.0)) < 1.0:
@@ -1142,6 +1331,7 @@ def _launch_integrated_game_window(dock_stylesheet: str = "", sim_mode: bool = F
                 game_mode=self.game_mode,
                 red_score=int(self.ai_score),
                 red_gate_progress=int(self.ai_target_stage),
+                difficulty=diff,
             )
 
         def _begin_play_session(self, trigger: str, msg_text: str) -> None:
@@ -1161,7 +1351,8 @@ def _launch_integrated_game_window(dock_stylesheet: str = "", sim_mode: bool = F
                     message=msg_text,
                     extra={"goal_pole": {"x": float(pole[0]), "y": float(pole[1])}},
                 )
-            self._publish_current_state("PLAYING")
+            init_status = "PAUSED" if getattr(self, "turn_phase", "") == "HAZARD_HOLD" else "PLAYING"
+            self._publish_current_state(init_status)
             self.rokey_dashboard.append_log("시스템", f"새 경기 DB 세션 시작 ({self.game_mode}): {gid}")
 
         def toggle_turn_owner(self):
@@ -1255,7 +1446,11 @@ def _launch_integrated_game_window(dock_stylesheet: str = "", sim_mode: bool = F
                 elif getattr(self, "current_turn_type", "HUMAN") == "HUMAN":
                     now_ts = time.monotonic()
                     held = getattr(self, "_held_actions", set())
-                    input_busy = bool({"aim_l", "aim_r"} & held) or (now_ts - self._last_input_aim_ts) < 0.35
+                    input_busy = (
+                        bool({"aim_l", "aim_r"} & held)
+                        or (now_ts - self._last_input_aim_ts) < 0.65
+                        or now_ts < getattr(self, "_awaiting_robot_sync_until", 0.0)
+                    )
                     if self._target_robot_aim_deg is not None and not self._robot_is_jogging and not input_busy:
                         diff = ((self._target_robot_aim_deg - float(self.aim_yaw_deg) + 180.0) % 360.0) - 180.0
                         if abs(diff) >= 0.05:
@@ -1266,7 +1461,7 @@ def _launch_integrated_game_window(dock_stylesheet: str = "", sim_mode: bool = F
                             self.aim_yaw_deg = float(self._target_robot_aim_deg) % 360.0
                             if self._aligned_base_aim_deg is not None:
                                 rel_deg = ((self.aim_yaw_deg - self._aligned_base_aim_deg + 180.0) % 360.0) - 180.0
-                                self._shared_rz_cmd = max(-45.0, min(45.0, -rel_deg))
+                                self._shared_rz_cmd = max(-MAX_RZ_DEG, min(MAX_RZ_DEG, -rel_deg))
                             self._target_robot_aim_deg = None
                     if self._aim_dirty and hasattr(self, "_sync_address_rig_and_guide"):
                         self._aim_dirty = False
@@ -1286,10 +1481,15 @@ def _launch_integrated_game_window(dock_stylesheet: str = "", sim_mode: bool = F
             gid = self._current_game_id()
             self._publish_snapshot(gid, scan_trigger="TIMER")
             active_stage = self._active_stage()
+            cur_phase = getattr(self, "turn_phase", "")
             status = (
                 "FINISHED"
-                if (active_stage > 4 or getattr(self, "turn_phase", "") == "GAME_CLEAR")
-                else ("PLAYING" if current_widget is self.play_page else "READY")
+                if (active_stage > 4 or cur_phase == "GAME_CLEAR")
+                else (
+                    "PAUSED"
+                    if cur_phase == "HAZARD_HOLD"
+                    else ("PLAYING" if current_widget is self.play_page else "READY")
+                )
             )
             self._publish_current_state(status)
 

@@ -1,0 +1,10 @@
+std_msgs/Header header
+string game_id
+string scan_trigger
+string[] ball_ids
+string[] ball_colors
+geometry_msgs/Point[] ball_positions
+bool[] balls_in_bounds
+int32[] gate_numbers
+geometry_msgs/Point[] gate_positions
+float64[] gate_angles_deg

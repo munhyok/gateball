@@ -5,7 +5,9 @@
 import time
 import cv2
 import numpy as np
+from PyQt5.QtCore import QTimer
 from PyQt5.QtGui import QColor, QFont, QImage, QPainter, QPixmap
+from PyQt5.QtWidgets import QDialog
 
 import game_config as cfg
 
@@ -89,6 +91,7 @@ class PlayLoopMixin:
         corner_col=(0, 0, 255),
         poly_col=(0, 255, 0),
         highlight_border_col=None,
+        ai_ball_px=None,
     ):
         if bgr is None:
             tile = np.full((out_h, out_w, 3), (28, 32, 42), dtype=np.uint8)
@@ -203,6 +206,12 @@ class PlayLoopMixin:
                     cv2.circle(tile, (b_ix, b_iy), 10, (0, 255, 80), 2, cv2.LINE_AA)
                     cv2.putText(tile, "ball", (b_ix + 10, b_iy - 4), cv2.FONT_HERSHEY_SIMPLEX, 0.52, (0, 0, 0), 3, cv2.LINE_AA)
                     cv2.putText(tile, "ball", (b_ix + 10, b_iy - 4), cv2.FONT_HERSHEY_SIMPLEX, 0.52, (0, 255, 80), 2, cv2.LINE_AA)
+                if ai_ball_px is not None:
+                    orig_ai = cv2.perspectiveTransform(np.array([[[ai_ball_px[0], ai_ball_px[1]]]], dtype=np.float32), M_inv)[0][0]
+                    a_ix, a_iy = int(round(orig_ai[0] * sx)), int(round(orig_ai[1] * sy))
+                    cv2.circle(tile, (a_ix, a_iy), 10, (0, 140, 255), 2, cv2.LINE_AA)
+                    cv2.putText(tile, "AI", (a_ix + 10, a_iy - 4), cv2.FONT_HERSHEY_SIMPLEX, 0.52, (0, 0, 0), 3, cv2.LINE_AA)
+                    cv2.putText(tile, "AI", (a_ix + 10, a_iy - 4), cv2.FONT_HERSHEY_SIMPLEX, 0.52, (0, 165, 255), 2, cv2.LINE_AA)
 
         if highlight_border_col is not None:
             cv2.rectangle(tile, (1, 1), (out_w - 2, out_h - 2), highlight_border_col, 2)
@@ -219,7 +228,12 @@ class PlayLoopMixin:
         sz = getattr(self, "MINIMAP_SIZE_PX", 210)
         pad = 14
         inner = sz - 2 * pad
-        bx, by = getattr(self, "_cur_display_ball_xy", self.locked_ball_xy_mm)
+        is_dual = getattr(self, "game_mode", "PRACTICE") == "AI_VS_HUMAN"
+        is_ai_now = is_dual and getattr(self, "current_turn_type", "HUMAN") == "AI_BOT"
+        active_fallback = self._active_ball_xy() if hasattr(self, "_active_ball_xy") else self.locked_ball_xy_mm
+        bx, by = getattr(self, "_cur_display_ball_xy", active_fallback)
+        wx, wy = (bx, by) if not is_ai_now else getattr(self, "locked_ball_xy_mm", (-120.0, -120.0))
+        ox_ai, oy_ai = (bx, by) if is_ai_now else getattr(self, "ai_locked_ball_xy_mm", (120.0, -120.0))
 
         def mm_to_px(x_mm: float, y_mm: float):
             u = int(round(pad + ((x_mm + self.size_mm / 2.0) / self.size_mm) * inner))
@@ -290,6 +304,10 @@ class PlayLoopMixin:
                         if drop_pt is not None:
                             cv2.arrowedLine(canvas, ball_pt, drop_pt, (238, 211, 34), 2, cv2.LINE_AA, tipLength=0.25)
                             cv2.circle(canvas, drop_pt, 7, (238, 211, 34), 2, cv2.LINE_AA)
+                if is_dual:
+                    opp_pt = _mm_to_cam2_canvas(wx, wy) if is_ai_now else _mm_to_cam2_canvas(ox_ai, oy_ai)
+                    if opp_pt is not None:
+                        cv2.circle(canvas, opp_pt, 6, (252, 252, 255) if is_ai_now else (0, 145, 255), 2, cv2.LINE_AA)
 
             overlay = canvas.copy()
             cv2.rectangle(overlay, (0, 0), (88, 24), (10, 16, 28), -1)
@@ -317,6 +335,11 @@ class PlayLoopMixin:
                 cu = int(round(((bx + self.size_mm / 2.0) / self.size_mm) * sz))
                 cv_y = int(round(((self.size_mm / 2.0 - by) / self.size_mm) * sz))
                 cv2.circle(canvas, (int(np.clip(cu, 4, sz - 5)), int(np.clip(cv_y, 4, sz - 5))), 7, (0, 255, 110), 2, cv2.LINE_AA)
+                if is_dual:
+                    opp_x, opp_y = (wx, wy) if is_ai_now else (ox_ai, oy_ai)
+                    ou = int(np.clip(round(((opp_x + self.size_mm / 2.0) / self.size_mm) * sz), 4, sz - 5))
+                    ov = int(np.clip(round(((self.size_mm / 2.0 - opp_y) / self.size_mm) * sz), 4, sz - 5))
+                    cv2.circle(canvas, (ou, ov), 6, (252, 252, 255) if is_ai_now else (0, 145, 255), 2, cv2.LINE_AA)
                 if self.turn_phase == "HAZARD_HOLD" and getattr(self, "_active_hazard_info", None):
                     rx_m, ry_m = self._active_hazard_info["drop_xy"]
                     du = int(np.clip(round(((rx_m + self.size_mm / 2.0) / self.size_mm) * sz), 5, sz - 6))
@@ -383,9 +406,19 @@ class PlayLoopMixin:
         cv2.circle(canvas, (pu, pv_y), 5, (15, 20, 28), -1, cv2.LINE_AA)
         cv2.circle(canvas, (pu, pv_y), 3, (0, 225, 255), -1, cv2.LINE_AA)
 
-        cv2.circle(canvas, (b_px, b_py), 6, (15, 23, 42), -1, cv2.LINE_AA)
-        cv2.circle(canvas, (b_px, b_py), 4, (252, 252, 255), -1, cv2.LINE_AA)
-        cv2.circle(canvas, (b_px, b_py), 1, (60, 60, 235), -1, cv2.LINE_AA)
+        if is_dual:
+            w_px, w_py = mm_to_px(wx, wy)
+            a_px_m, a_py_m = mm_to_px(ox_ai, oy_ai)
+            cv2.circle(canvas, (w_px, w_py), 6, (15, 23, 42), -1, cv2.LINE_AA)
+            cv2.circle(canvas, (w_px, w_py), 4, (252, 252, 255), -1, cv2.LINE_AA)
+            cv2.circle(canvas, (a_px_m, a_py_m), 6, (15, 23, 42), -1, cv2.LINE_AA)
+            cv2.circle(canvas, (a_px_m, a_py_m), 4, (0, 140, 255), -1, cv2.LINE_AA)
+            act_px, act_py = (a_px_m, a_py_m) if is_ai_now else (w_px, w_py)
+            cv2.circle(canvas, (act_px, act_py), 7, (0, 255, 120), 1, cv2.LINE_AA)
+        else:
+            cv2.circle(canvas, (b_px, b_py), 6, (15, 23, 42), -1, cv2.LINE_AA)
+            cv2.circle(canvas, (b_px, b_py), 4, (252, 252, 255), -1, cv2.LINE_AA)
+            cv2.circle(canvas, (b_px, b_py), 1, (60, 60, 235), -1, cv2.LINE_AA)
 
         if self.turn_phase == "HAZARD_HOLD" and getattr(self, "_active_hazard_info", None):
             rx_m, ry_m = self._active_hazard_info["drop_xy"]
@@ -497,20 +530,25 @@ class PlayLoopMixin:
             cam2_ok = len(self.pts2) == 4
             cam2_conf = 1.0 if cam2_ok else 0.0
 
-        # 검증 통과된 뎁스 4모서리가 있을 때만 워프 뎁스 갱신
-        d_src = self._get_effective_depth_corners(bgr1.shape, depth_disp.shape)
-        if d_src is not None and real_depth is not None:
-            valid_d = (real_depth > 200.0) & (real_depth < 1500.0)
-            med_d = float(np.median(real_depth[valid_d])) if np.any(valid_d) else 700.0
-            clean_d = np.where(valid_d, real_depth, med_d).astype(np.float32)
-            M_d = cv2.getPerspectiveTransform(d_src, dst_warp)
-            self.latest_warped_depth = cv2.warpPerspective(
-                clean_d, M_d, (self.warp_size, self.warp_size), flags=cv2.INTER_LINEAR
-            )
-            if getattr(self, "_depth_terrain_dirty", False):
-                self._depth_terrain_dirty = False
-                if hasattr(self, "_run_terrain_extraction"):
-                    self._run_terrain_extraction(show_in_setup=True)
+        # 네 점 내부의 실제 유효 Depth만 ROI 워프 (전체 화면 중앙값 보간 금지)
+        if (
+            wiz_step == "depth_corners"
+            and getattr(self, "_pending_default_depth_roi", False)
+            and real_depth is not None
+            and hasattr(self, "_init_default_or_saved_depth_roi")
+        ):
+            self._init_default_or_saved_depth_roi(real_depth)
+            self._depth_terrain_dirty = True
+        roi_ok = self._update_depth_roi_warp(real_depth, dst_warp)
+        if wiz_step == "depth_corners" and getattr(self, "_depth_manual_override", False):
+            d_ok = roi_ok
+            d_msg = getattr(self, "_depth_roi_status", "")
+            self._last_depth_valid = roi_ok
+            self._last_depth_msg = d_msg
+        if roi_ok and getattr(self, "_depth_terrain_dirty", False) and getattr(self, "_drag_corner_idx", None) is None:
+            self._depth_terrain_dirty = False
+            if hasattr(self, "_run_terrain_extraction"):
+                self._run_terrain_extraction(show_in_setup=True)
 
         M_bgr1 = (
             cv2.getPerspectiveTransform(np.array(self.pts, dtype=np.float32), dst_warp)
@@ -530,13 +568,18 @@ class PlayLoopMixin:
         prev_gate_keys = set(self.gates_pose_mm.keys())
 
         if M_bgr1 is not None and bgr1 is not None:
-            self.latest_warped_bgr = cv2.warpPerspective(
-                bgr1, M_bgr1, (self.warp_size, self.warp_size), flags=cv2.INTER_LINEAR
-            )
             track_g = (not self.gates_locked) and (wiz_step in ("gates", "cam1_corners"))
-            c1_xy, c1_found, b1_px, g_pose_map, _, g_boxes_map, pole_px = self._detect_scene(
-                self.latest_warped_bgr, track_gates=track_g
-            )
+            if track_g or not self.gates_locked or not hasattr(self, "_detect_ball_on_cam1"):
+                self.latest_warped_bgr = cv2.warpPerspective(
+                    bgr1, M_bgr1, (self.warp_size, self.warp_size), flags=cv2.INTER_LINEAR
+                )
+                c1_xy, c1_found, b1_px, g_pose_map, _, g_boxes_map, pole_px = self._detect_scene(
+                    self.latest_warped_bgr, track_gates=track_g
+                )
+            else:
+                c1_xy, c1_found, b1_px, _, _, _ = self._detect_ball_on_cam1(
+                    bgr1=bgr1, M_bgr1=M_bgr1, use_local_first=False
+                )
             self.ball_xy_mm, self.ball_found = c1_xy, c1_found
             if c1_found:
                 self.ever_ball_found = True
@@ -551,16 +594,22 @@ class PlayLoopMixin:
 
         c2_found, c2_xy = False, self.ball2_xy_mm
         if M_bgr2 is not None and bgr2 is not None:
-            self.latest_warped_bgr2 = cv2.warpPerspective(
-                bgr2, M_bgr2, (self.warp_size, self.warp_size), flags=cv2.INTER_LINEAR
+            c2_xy, c2_found, b2_px = self._detect_ball_on_cam2(
+                bgr2=bgr2, M_bgr2=M_bgr2, use_local_first=False
             )
-            c2_xy, c2_found, b2_px = self._detect_ball_on_cam2(self.latest_warped_bgr2)
             self.ball2_xy_mm, self.ball2_found = c2_xy, c2_found
         else:
             self.ball2_found = False
             self._latest_b2_warp_px = None
+            self._last_cam2_ball_raw_px = None
 
         self._fuse_dual_cameras(c1_found, c1_xy, c2_found, c2_xy, check_jump=False)
+        if getattr(self, "game_mode", "PRACTICE") == "AI_VS_HUMAN" and hasattr(self, "_sync_ai_orange_from_latest"):
+            o_ok, o_xy, _ = self._sync_ai_orange_from_latest(check_jump=False)
+            if o_ok:
+                self.ai_ever_ball_found = True
+                self.ai_last_valid_ball_xy_mm = (float(o_xy[0]), float(o_xy[1]))
+                self.ai_locked_ball_xy_mm = (float(o_xy[0]), float(o_xy[1]))
 
         # 4) 무클릭 자동 전환 타이머 판정 (plants 단계는 내부적으로 자동 제외됨)
         if hasattr(self, "tick_wizard_automation"):
@@ -590,6 +639,10 @@ class PlayLoopMixin:
 
         if wiz_step in ("depth_corners", "terrain_verify"):
             d_cmap = self._depth_to_colormap_bgr(depth_disp)
+            roi_display = getattr(self, "_depth_roi_source_mask", None)
+            if roi_display is not None and roi_display.shape == d_cmap.shape[:2]:
+                d_cmap = d_cmap.copy()
+                d_cmap[~roi_display] = (0.22 * d_cmap[~roi_display]).astype(np.uint8)
             vis = cv2.resize(d_cmap, (out_w, out_h), interpolation=cv2.INTER_LINEAR)
             sx_d = out_w / float(max(depth_disp.shape[1], 1))
             sy_d = out_h / float(max(depth_disp.shape[0], 1))
@@ -602,6 +655,11 @@ class PlayLoopMixin:
                     cv2.putText(vis, f"{i + 1}", (int(px) + 8, int(py) - 6), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (0, 0, 0), 3, cv2.LINE_AA)
                     cv2.putText(vis, f"{i + 1}", (int(px) + 8, int(py) - 6), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (0, 255, 255), 2, cv2.LINE_AA)
             else:
+                # 1~3점 수동 클릭 진행 중에도 클릭한 점을 화면에 표시
+                for i, (px, py) in enumerate(self.depth_pts):
+                    qx, qy = int(round(px * sx_d)), int(round(py * sy_d))
+                    cv2.circle(vis, (qx, qy), 6, (0, 255, 255), -1, cv2.LINE_AA)
+                    cv2.putText(vis, str(i + 1), (qx + 8, qy - 6), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2, cv2.LINE_AA)
                 fail_q = getattr(self, "_last_depth_fail_quad", None)
                 if fail_q is not None and len(fail_q) == 4:
                     fq_s = np.array([[p[0] * sx_d, p[1] * sy_d] for p in fail_q], dtype=np.float32)
@@ -627,6 +685,8 @@ class PlayLoopMixin:
                 if real_depth is not None
                 else "📡 리얼센스 ROS2 뎁스 연결 대기 중..."
             )
+            if getattr(self, "_depth_manual_override", False):
+                hdr_txt = f"Depth ROI {len(self.depth_pts)}/4 | {getattr(self, '_depth_roi_status', '')}"
             hud = [(12, 26, hdr_txt, hdr_col, 10, True)]
             if len(self.depth_pts) == 4 and (
                 getattr(self, "_depth_manual_override", False) or getattr(self, "_drag_corner_idx", None) is not None
@@ -686,6 +746,9 @@ class PlayLoopMixin:
             guide_mm = t_info[1] if (t_info is not None and t_info[0] != "START") else None
             t_prog = float(t_info[2]) if t_info is not None else 0.0
             is_tee_wait = t_info is not None and t_info[0] == "START"
+            show_ai_ball = is_tee_wait and getattr(self, "game_mode", "PRACTICE") == "AI_VS_HUMAN"
+            ai_b1_px = getattr(self, "_latest_c1_orange_px", None) if (show_ai_ball and getattr(self, "_latest_c1_orange_found", False)) else None
+            ai_b2_px = getattr(self, "_latest_c2_orange_px", None) if (show_ai_ball and getattr(self, "_latest_c2_orange_found", False)) else None
 
             if real2 and len(self.pts2) == 4:
                 vis = np.full((out_h, out_w, 3), (15, 23, 42), dtype=np.uint8)
@@ -707,6 +770,7 @@ class PlayLoopMixin:
                     corner_col=(0, 0, 255),
                     poly_col=(0, 255, 0),
                     highlight_border_col=(0, 230, 110) if self.ball_found else (70, 85, 110),
+                    ai_ball_px=ai_b1_px,
                 )
                 t2 = self._render_single_cam_tile(
                     bgr2,
@@ -723,16 +787,21 @@ class PlayLoopMixin:
                     corner_col=(0, 180, 255),
                     poly_col=(60, 235, 140),
                     highlight_border_col=(0, 220, 255) if self.ball2_found else (70, 85, 110),
+                    ai_ball_px=ai_b2_px,
                 )
                 vis[38 : 38 + tile_h, 2 : 2 + (half_w - 4)] = t1
                 vis[38 : 38 + tile_h, half_w + 2 : half_w + 2 + (half_w - 4)] = t2
                 c1_ok = "🟢 확인됨" if self.ball_found else "⚪ 찾는 중..."
                 c2_ok = "🟢 보조동기화" if self.ball2_found else "⚪ 보조대기"
-                left_hdr = (
-                    f"⛳ 시작 위치 대기 중 ({int(t_prog * 100)}%): {c1_ok}"
-                    if is_tee_wait
-                    else f"🎯 노란 HERE! 원에 공 놓기 ({min(self.ball_calib_idx + 1, 5)}/5): {c1_ok}"
-                )
+                if show_ai_ball:
+                    ai_ok = "🟠 AI공OK" if (getattr(self, "ai_ball_found", False) or getattr(self, "ai_ball2_found", False)) else "🟠 AI공대기"
+                    left_hdr = f"⛳ 2공 시작 대기 ({int(t_prog * 100)}%): 흰공 {c1_ok} · {ai_ok}"
+                else:
+                    left_hdr = (
+                        f"⛳ 시작 위치 대기 중 ({int(t_prog * 100)}%): {c1_ok}"
+                        if is_tee_wait
+                        else f"🎯 노란 HERE! 원에 공 놓기 ({min(self.ball_calib_idx + 1, 5)}/5): {c1_ok}"
+                    )
                 hud = [
                     (12, 25, left_hdr, "#86EFAC", 10, True),
                     (half_w + 12, 25, f"🎥 {c2_ok} ({len(fb_pts_u2v2)}/5) · [클릭 시 모서리 재수정]", "#FDE047", 10, True),
@@ -751,15 +820,20 @@ class PlayLoopMixin:
                     pole_px,
                     target_guide_mm=guide_mm,
                     target_prog=t_prog,
+                    ai_ball_px=ai_b1_px,
                 )
                 cv2.rectangle(vis, (0, 0), (out_w, 38), (15, 23, 42), -1)
                 if is_tee_wait and t_prog > 0.01:
                     cv2.rectangle(vis, (0, 34), (int(out_w * min(1.0, t_prog)), 38), (40, 240, 120), -1)
-                hdr_ball = (
-                    f"⛳ 시작(티샷) 위치에 공을 놓으면 자동 시작됩니다! ({int(t_prog * 100)}%)"
-                    if is_tee_wait
-                    else f"🎯 노란색 HERE! 원 안에 공을 올려두세요 ({min(self.ball_calib_idx + 1, 5)}/5 · {int(t_prog * 100)}%)"
-                )
+                if show_ai_ball:
+                    ai_ok = "🟠 확인" if getattr(self, "ai_ball_found", False) else "🟠 대기"
+                    hdr_ball = f"⛳ 흰공(나) + 주황공(AI {ai_ok})을 시작 위치에 놓으세요! ({int(t_prog * 100)}%)"
+                else:
+                    hdr_ball = (
+                        f"⛳ 시작(티샷) 위치에 공을 놓으면 자동 시작됩니다! ({int(t_prog * 100)}%)"
+                        if is_tee_wait
+                        else f"🎯 노란색 HERE! 원 안에 공을 올려두세요 ({min(self.ball_calib_idx + 1, 5)}/5 · {int(t_prog * 100)}%)"
+                    )
                 hud = [(12, 24, hdr_ball, "#86EFAC", 10, True)]
 
         else:
@@ -857,38 +931,88 @@ class PlayLoopMixin:
     # =========================================================================
     # 5. 본 게임 플레이 페이지 틱 (HAZARD_HOLD / AI 모드 / 듀얼캠 독립 점프 게이트 보존)
     # =========================================================================
+    def _show_match_result_dialog(self):
+        if getattr(self, "_is_closing", False) or getattr(self, "_result_dialog_shown", False):
+            return
+        if getattr(self, "game_mode", "PRACTICE") != "AI_VS_HUMAN":
+            return
+        self._result_dialog_shown = True
+        try:
+            from lobby_ui_mixin import MatchResultDialog
+        except Exception:
+            return
+        dlg = MatchResultDialog(
+            human_score=int(getattr(self, "score", 0)),
+            ai_score=int(getattr(self, "ai_score", 0)),
+            human_strokes=int(getattr(self, "stroke_count", 0)),
+            ai_strokes=int(getattr(self, "ai_stroke_count", 0)),
+            difficulty=str(getattr(self, "ai_difficulty", "NORMAL")),
+            human_cleared=int(getattr(self, "next_target_stage", 1)) > 4,
+            ai_cleared=int(getattr(self, "ai_target_stage", 1)) > 4,
+            parent=self,
+        )
+        if dlg.exec_() == QDialog.Accepted:
+            act = getattr(dlg, "action_choice", "LOBBY")
+            if act == "RETRY":
+                self.reset_game_progress()
+            elif act == "CHANGE_DIFF":
+                if hasattr(self, "open_ai_match_setup_dialog") and self.open_ai_match_setup_dialog():
+                    self.reset_game_progress()
+            else:
+                if hasattr(self, "_back_to_lobby"):
+                    self._back_to_lobby()
+
     def _tick_play_page(self, dt: float, bgr1, bgr2, M_bgr1, M_bgr2):
         tracking_open = self.turn_phase in ("SWINGING", "POST_SWING_WAIT", "WAIT_SETTLE", "HAZARD_HOLD")
-        c1_found, c1_xy = False, self.locked_ball_xy_mm
-        c2_found, c2_xy = False, self.locked_ball_xy_mm
+        is_dual = self._is_dual_ball_mode() if hasattr(self, "_is_dual_ball_mode") else (getattr(self, "game_mode", "PRACTICE") == "AI_VS_HUMAN")
+        is_ai_now = is_dual and (self._is_ai_turn() if hasattr(self, "_is_ai_turn") else False)
+        active_xy = self._active_ball_xy() if hasattr(self, "_active_ball_xy") else self.locked_ball_xy_mm
+        c1_found, c1_xy = False, self.ball_xy_mm
+        c2_found, c2_xy = False, self.ball2_xy_mm
 
         if tracking_open:
-            if M_bgr1 is not None and bgr1 is not None:
-                self.latest_warped_bgr = cv2.warpPerspective(bgr1, M_bgr1, (self.warp_size, self.warp_size), flags=cv2.INTER_LINEAR)
-                c1_xy, c1_found, _, _, _, _, _ = self._detect_scene(self.latest_warped_bgr, track_gates=False)
-            if M_bgr2 is not None and bgr2 is not None:
-                self.latest_warped_bgr2 = cv2.warpPerspective(bgr2, M_bgr2, (self.warp_size, self.warp_size), flags=cv2.INTER_LINEAR)
-                c2_xy, c2_found, _ = self._detect_ball_on_cam2(self.latest_warped_bgr2)
-            self.ball_found, self.ball_xy_mm = c1_found, c1_xy
-            self.ball2_found, self.ball2_xy_mm = c2_found, c2_xy
             use_jump_gate = (
                 self.turn_phase != "HAZARD_HOLD"
                 and not (self.turn_phase == "WAIT_SETTLE" and self.phase_timer_s >= getattr(cfg, "MANUAL_MOVE_WAIT_SEC", 3.0))
             )
-            fused_ok, fused_xy, _ = self._fuse_dual_cameras(c1_found, c1_xy, c2_found, c2_xy, check_jump=use_jump_gate)
+            if hasattr(self, "_detect_ball_for_play"):
+                fused_ok, fused_xy, _ = self._detect_ball_for_play(
+                    bgr1, bgr2, M_bgr1, M_bgr2, check_jump=use_jump_gate, use_local_first=True
+                )
+            else:
+                if M_bgr1 is not None and bgr1 is not None:
+                    self.latest_warped_bgr = cv2.warpPerspective(bgr1, M_bgr1, (self.warp_size, self.warp_size), flags=cv2.INTER_LINEAR)
+                    c1_xy, c1_found, _, _, _, _, _ = self._detect_scene(self.latest_warped_bgr, track_gates=False)
+                if M_bgr2 is not None and bgr2 is not None:
+                    c2_xy, c2_found, _ = self._detect_ball_on_cam2(
+                        bgr2=bgr2, M_bgr2=M_bgr2, use_local_first=True
+                    )
+                self.ball_found, self.ball_xy_mm = c1_found, c1_xy
+                self.ball2_found, self.ball2_xy_mm = c2_found, c2_xy
+                if is_ai_now and hasattr(self, "_sync_ai_orange_from_latest"):
+                    fused_ok, fused_xy, _ = self._sync_ai_orange_from_latest(check_jump=use_jump_gate)
+                else:
+                    if is_dual and hasattr(self, "_sync_ai_orange_from_latest"):
+                        self._sync_ai_orange_from_latest(check_jump=False)
+                    fused_ok, fused_xy, _ = self._fuse_dual_cameras(c1_found, c1_xy, c2_found, c2_xy, check_jump=use_jump_gate)
             if self.turn_phase != "HAZARD_HOLD":
                 self._step_live_trajectory(fused_ok, fused_xy)
             if fused_ok:
                 self._update_ball_pos_hud(fused_xy)
         else:
-            fused_ok, fused_xy = False, self.locked_ball_xy_mm
+            fused_ok, fused_xy = False, active_xy
 
         if hasattr(self, "_scenery") and self._scenery is not None:
             self._scenery.step(dt=dt)
 
         if self.turn_phase == "HAZARD_HOLD":
             if fused_ok:
-                self._set_ball_actor_pose(fused_xy[0], fused_xy[1], roll_deg=self.ball_spin_deg)
+                self._cur_display_ball_xy = (float(fused_xy[0]), float(fused_xy[1]))
+                spin_val = getattr(self, "ai_ball_spin_deg", 0.0) if is_ai_now else self.ball_spin_deg
+                if hasattr(self, "_set_active_ball_actor_pose"):
+                    self._set_active_ball_actor_pose(fused_xy[0], fused_xy[1], roll_deg=spin_val)
+                else:
+                    self._set_ball_actor_pose(fused_xy[0], fused_xy[1], roll_deg=spin_val)
                 is_safe_now, _ = self._is_point_safe_for_robot(fused_xy[0], fused_xy[1])
                 if is_safe_now:
                     cand_xy = getattr(self, "_hazard_cand_xy", fused_xy)
@@ -904,19 +1028,24 @@ class PlayLoopMixin:
                         self._hazard_safe_streak = 1
 
                     if self._hazard_safe_streak >= 8:
-                        self.locked_ball_xy_mm = (
+                        new_safe_xy = (
                             float(self._hazard_cand_xy[0]),
                             float(self._hazard_cand_xy[1]),
                         )
-                        self.ball_xy_mm = self.locked_ball_xy_mm
-                        self.ball_found = True
-                        self.ever_ball_found = True
-                        self.last_valid_ball_xy_mm = self.locked_ball_xy_mm
-                        self._cur_display_ball_xy = self.locked_ball_xy_mm
-                        self._set_ball_actor_pose(
-                            self.locked_ball_xy_mm[0], self.locked_ball_xy_mm[1], roll_deg=self.ball_spin_deg
-                        )
-                        self._update_ball_pos_hud(self.locked_ball_xy_mm)
+                        if hasattr(self, "_set_active_ball_xy"):
+                            self._set_active_ball_xy(new_safe_xy)
+                        else:
+                            self.locked_ball_xy_mm = new_safe_xy
+                            self.ball_xy_mm = new_safe_xy
+                            self.ball_found = True
+                            self.ever_ball_found = True
+                            self.last_valid_ball_xy_mm = new_safe_xy
+                        self._cur_display_ball_xy = new_safe_xy
+                        if hasattr(self, "_set_active_ball_actor_pose"):
+                            self._set_active_ball_actor_pose(new_safe_xy[0], new_safe_xy[1], roll_deg=spin_val)
+                        else:
+                            self._set_ball_actor_pose(new_safe_xy[0], new_safe_xy[1], roll_deg=spin_val)
+                        self._update_ball_pos_hud(new_safe_xy)
                         self._enter_phase_robot_approach()
                 else:
                     self._hazard_safe_streak = 0
@@ -945,7 +1074,8 @@ class PlayLoopMixin:
             else:
                 self.lbl_loading_title.setText("⛳ 공 정지 위치 확인 중...")
                 if fused_ok:
-                    if float(np.hypot(fused_xy[0] - self.locked_ball_xy_mm[0], fused_xy[1] - self.locked_ball_xy_mm[1])) >= cfg.SETTLE_MOVE_MIN_MM or len(self._traj_points_mm) >= 3 or robot_done:
+                    move_dist = float(np.hypot(fused_xy[0] - active_xy[0], fused_xy[1] - active_xy[1]))
+                    if move_dist >= cfg.SETTLE_MOVE_MIN_MM or len(self._traj_points_mm) >= 3 or robot_done:
                         self._settle_moved_away = True
                     if self._settle_moved_away:
                         if float(np.hypot(fused_xy[0] - self._settle_Candidate_xy[0], fused_xy[1] - self._settle_Candidate_xy[1])) <= cfg.SETTLE_JITTER_MAX_MM:
@@ -955,6 +1085,9 @@ class PlayLoopMixin:
                             self._settle_Candidate_xy = fused_xy
                             self._settle_still_count = 1
                         if self._settle_still_count >= self.settle_required_frames:
+                            if is_dual and hasattr(self, "_refresh_opponent_ball_after_shot"):
+                                if self._refresh_opponent_ball_after_shot() and not getattr(self, "_traj_event_log", ""):
+                                    self._traj_event_log = "💥 상대 공 충돌 이동 감지!"
                             self._enter_phase_ball_rolling(self._settle_Candidate_xy, is_sim_shot=False)
                     else:
                         self.lbl_loading_desc.setText("공이 이동하면 자동으로 이어집니다")
@@ -1045,8 +1178,16 @@ class PlayLoopMixin:
             cur_x, cur_y, move_yaw = self._sample_roll_path(ease_curr)
 
             seg_d = float(np.hypot(cur_x - px0, cur_y - py0))
-            self.ball_spin_deg = (self.ball_spin_deg + np.rad2deg(seg_d / self.ball_radius)) % 360.0
-            self._set_ball_actor_pose(cur_x, cur_y, roll_deg=self.ball_spin_deg, move_yaw_deg=move_yaw)
+            if is_ai_now:
+                self.ai_ball_spin_deg = (getattr(self, "ai_ball_spin_deg", 0.0) + np.rad2deg(seg_d / self.ball_radius)) % 360.0
+                spin_val = self.ai_ball_spin_deg
+            else:
+                self.ball_spin_deg = (self.ball_spin_deg + np.rad2deg(seg_d / self.ball_radius)) % 360.0
+                spin_val = self.ball_spin_deg
+            if hasattr(self, "_set_active_ball_actor_pose"):
+                self._set_active_ball_actor_pose(cur_x, cur_y, roll_deg=spin_val, move_yaw_deg=move_yaw)
+            else:
+                self._set_ball_actor_pose(cur_x, cur_y, roll_deg=spin_val, move_yaw_deg=move_yaw)
             self._update_ball_pos_hud((cur_x, cur_y))
             if getattr(self, "_is_sim_rolling", False):
                 self._check_gateball_segment((px0, py0), (cur_x, cur_y), render_ring=False)
@@ -1055,9 +1196,16 @@ class PlayLoopMixin:
             self.play_plotter.render()
 
             if self.roll_progress >= 1.0:
-                self.locked_ball_xy_mm = self.roll_end_xy_mm
-                self._set_ball_actor_pose(self.locked_ball_xy_mm[0], self.locked_ball_xy_mm[1], roll_deg=self.ball_spin_deg)
-                self._update_ball_pos_hud(self.locked_ball_xy_mm)
+                if hasattr(self, "_set_active_ball_xy"):
+                    self._set_active_ball_xy(self.roll_end_xy_mm)
+                else:
+                    self.locked_ball_xy_mm = self.roll_end_xy_mm
+                end_xy = self._active_ball_xy() if hasattr(self, "_active_ball_xy") else self.locked_ball_xy_mm
+                if hasattr(self, "_set_active_ball_actor_pose"):
+                    self._set_active_ball_actor_pose(end_xy[0], end_xy[1], roll_deg=spin_val)
+                else:
+                    self._set_ball_actor_pose(end_xy[0], end_xy[1], roll_deg=spin_val)
+                self._update_ball_pos_hud(end_xy)
                 mode = getattr(self, "game_mode", "PRACTICE")
                 cleared = (
                     (mode == "AI_SOLO" and self.ai_target_stage > 4)
@@ -1081,6 +1229,8 @@ class PlayLoopMixin:
                     self.play_plotter.render()
                     if hasattr(self, "_on_phase_changed"):
                         self._on_phase_changed("GAME_CLEAR")
+                    if mode == "AI_VS_HUMAN":
+                        QTimer.singleShot(300, self._show_match_result_dialog)
                 elif mode == "AI_VS_HUMAN":
                     self.turn_number += 1
                     self.current_turn_type = "AI_BOT" if self.current_turn_type == "HUMAN" else "HUMAN"
@@ -1092,7 +1242,7 @@ class PlayLoopMixin:
                     self.current_turn_type = "AI_BOT"
                     self._update_rule_board_ui()
                     self._update_target_highlight_ring(render_now=False)
-                    self._enter_phase_aiming()
+                    self._enter_phase_robot_approach()
                 elif hasattr(self, "_on_phase_changed"):
                     self._enter_phase_robot_approach()
                 else:
@@ -1126,6 +1276,9 @@ class PlayLoopMixin:
         self.cam.poll_ros()
         current_widget = self.stack.currentWidget()
         if current_widget not in (self.setup_page, self.play_page):
+            if hasattr(self, "_is_cam2_debug_visible") and self._is_cam2_debug_visible():
+                _, _, _, bgr2_l, real2_l, _ = self.get_logical_cam_streams()
+                self._tick_cam2_debug_window(bgr2_l if real2_l else None, None)
             return
 
         bgr1, real1, _, bgr2, real2, _ = self.get_logical_cam_streams()
@@ -1135,6 +1288,7 @@ class PlayLoopMixin:
 
         self._swing_phase += 0.045
 
+        M_bgr2 = None
         if current_widget is self.setup_page:
             self._tick_setup_page(dt, now, bgr1, real1, real2, bgr2, real_depth, depth_disp, dst_warp)
         elif current_widget is self.play_page and self._play_scene_built:
@@ -1149,3 +1303,6 @@ class PlayLoopMixin:
                 else None
             )
             self._tick_play_page(dt, bgr1, bgr2, M_bgr1, M_bgr2)
+
+        if hasattr(self, "_is_cam2_debug_visible") and self._is_cam2_debug_visible():
+            self._tick_cam2_debug_window(bgr2 if real2 else None, M_bgr2)

@@ -144,7 +144,7 @@ class InputCameraMixin:
         - 화면 좌측엔 어드레스 자세의 Papa64 전신, 하단 중앙엔 공과 말렛 헤드, 정면 멀리 목표 게이트 배치
         - cam_zoom_scale 로 언제든 휠/상하키로 캐릭터와 채를 코앞까지 확대해 볼 수 있음!
         """
-        bx, by = self.locked_ball_xy_mm
+        bx, by = self._active_ball_xy() if hasattr(self, "_active_ball_xy") else self.locked_ball_xy_mm
         bz = self._surface_z_mm(bx, by) + self.ball_radius
 
         view_rad = np.deg2rad(self.aim_yaw_deg + self.cam_orbit_offset_deg)

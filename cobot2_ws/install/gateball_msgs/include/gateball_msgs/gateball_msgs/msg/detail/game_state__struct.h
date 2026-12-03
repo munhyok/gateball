@@ -25,6 +25,7 @@ extern "C"
 // Member 'status'
 // Member 'current_player_id'
 // Member 'current_player_type'
+// Member 'difficulty'
 #include "rosidl_runtime_c/string.h"
 
 /// Struct defined in msg/GameState in the package gateball_msgs.
@@ -40,6 +41,7 @@ typedef struct gateball_msgs__msg__GameState
   int32_t white_score;
   int32_t red_gate_progress;
   int32_t white_gate_progress;
+  rosidl_runtime_c__String difficulty;
 } gateball_msgs__msg__GameState;
 
 // Struct for a sequence of gateball_msgs__msg__GameState.

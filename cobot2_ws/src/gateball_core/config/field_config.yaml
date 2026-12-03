@@ -70,7 +70,7 @@ robot_calibration:
   swing_level_steps: 5
   swing_ry_sign: -1.0
   tool_down_z_sign: 1.0
-  rz_limit_deg: 45.0
+  rz_limit_deg: 150.0
   min_swing_deg: 15.6
   max_swing_deg: 35.0
   # 타격/초기 대기 포즈 및 지형 스캔 고정 포즈 [x, y, z, rx, ry, rz]

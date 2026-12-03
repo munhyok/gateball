@@ -147,7 +147,7 @@ class MotionControlNode(Node):
         self.dsr = dsr_module
 
         self.robot_id = str(self.calib.get("robot_id", "dsr01"))
-        self.rz_limit_deg = float(self.calib.get("rz_limit_deg", 45.0))
+        self.rz_limit_deg = float(self.calib.get("rz_limit_deg", 150.0))
         self.rz_sign = float(self.calib.get("rz_sign", -1.0))
         self.swing_dir_sign = float(self.calib.get("swing_dir_sign", -1.0))
         self.swing_back_mm = float(self.calib.get("swing_back_mm", 30.0))
@@ -209,6 +209,9 @@ class MotionControlNode(Node):
         self._latest_surface_z_mm: float = 0.0
         self._latest_ball_found: bool = False
         self._latest_ball_scan_ts: float = 0.0
+        self._latest_balls_by_id: Dict[str, Tuple[float, float, float]] = {}
+        self._latest_gates_by_num: Dict[int, Tuple[float, float, float]] = {}
+        self._human_target_stage: int = 1
         self._current_game_id: str = ""
         self._current_game_status: str = ""
         self._current_turn_num: int = 1
@@ -283,16 +286,52 @@ class MotionControlNode(Node):
             self._db = None
             return None
 
+    def _refresh_active_ball_from_cache_locked(self) -> None:
+        if not self._latest_balls_by_id:
+            return
+        if self._current_player_type == "AI_BOT":
+            for key in ("b_red", "b_orange", "b_white"):
+                if key in self._latest_balls_by_id:
+                    bx, by, bz = self._latest_balls_by_id[key]
+                    self._latest_ball_xy = (bx, by)
+                    self._latest_surface_z_mm = bz
+                    return
+        else:
+            for key in ("b_white", "b_red", "b_orange"):
+                if key in self._latest_balls_by_id:
+                    bx, by, bz = self._latest_balls_by_id[key]
+                    self._latest_ball_xy = (bx, by)
+                    self._latest_surface_z_mm = bz
+                    return
+        bx, by, bz = next(iter(self._latest_balls_by_id.values()))
+        self._latest_ball_xy = (bx, by)
+        self._latest_surface_z_mm = bz
+
     def _on_field_scan(self, msg: FieldScan) -> None:
         with self._lock:
             self._latest_ball_scan_ts = time.monotonic()
+            g_nums = getattr(msg, "gate_numbers", None) or []
+            g_pos = getattr(msg, "gate_positions", None) or []
+            g_ang = getattr(msg, "gate_angles_deg", None) or []
+            if g_nums and g_pos:
+                gates_map: Dict[int, Tuple[float, float, float]] = {}
+                for idx, gnum in enumerate(g_nums):
+                    if idx < len(g_pos):
+                        gp = g_pos[idx]
+                        ang = float(g_ang[idx]) if idx < len(g_ang) else 0.0
+                        gates_map[int(gnum)] = (float(gp.x), float(gp.y), ang)
+                if gates_map:
+                    self._latest_gates_by_num = gates_map
             if not msg.ball_positions:
                 self._latest_ball_found = False
                 return
-            pos = msg.ball_positions[0]
-            self._latest_ball_xy = (float(pos.x), float(pos.y))
-            self._latest_surface_z_mm = float(pos.z)
+            balls_map: Dict[str, Tuple[float, float, float]] = {}
+            for idx, pos in enumerate(msg.ball_positions):
+                bid = str(msg.ball_ids[idx]).strip() if idx < len(msg.ball_ids) else f"ball_{idx}"
+                balls_map[bid] = (float(pos.x), float(pos.y), float(pos.z))
+            self._latest_balls_by_id = balls_map
             self._latest_ball_found = True
+            self._refresh_active_ball_from_cache_locked()
 
     def _on_game_state(self, msg: GameState) -> None:
         with self._lock:
@@ -309,6 +348,10 @@ class MotionControlNode(Node):
             self._current_turn_num = int(msg.turn_number)
             p_type = (msg.current_player_type or "HUMAN").strip().upper()
             self._current_player_type = p_type
+            white_stage = int(getattr(msg, "white_gate_progress", 0) or 0)
+            if 1 <= white_stage <= 5:
+                self._human_target_stage = white_stage
+            self._refresh_active_ball_from_cache_locked()
             prev_status = self._current_game_status
             new_status = str(getattr(msg, "status", "") or "").strip().upper()
             if new_status:
@@ -882,6 +925,42 @@ class MotionControlNode(Node):
             plant_obstacles=plants,
         )
 
+    def _suggest_human_gate_aim(self, ball_xy: Tuple[float, float]) -> float:
+        """사용자 공 위치에서 다음 목표 게이트(또는 골스틱)를 향한 기본 조준각(deg)을 계산합니다."""
+        bx, by = float(ball_xy[0]), float(ball_xy[1])
+        with self._lock:
+            stage = int(self._human_target_stage)
+            gates = dict(self._latest_gates_by_num)
+        tx, ty = 0.0, 0.0
+        if stage in (1, 2, 3) and stage in gates:
+            gx, gy, yaw_deg = gates[stage]
+            tx, ty = float(gx), float(gy)
+            rad = math.radians(float(yaw_deg))
+            ux, uy = math.cos(rad), math.sin(rad)
+            nx, ny = -uy, ux
+            tang = (bx - tx) * ux + (by - ty) * uy
+            norm = (bx - tx) * nx + (by - ty) * ny
+            direct_ok = abs(norm) >= 12.0 and (abs(tang) / abs(norm)) <= math.tan(math.radians(55.0))
+            if not direct_ok:
+                side = 1.0 if norm >= 0.0 else -1.0
+                cx = max(-200.0, min(200.0, tx + side * 55.0 * nx))
+                cy = max(-200.0, min(200.0, ty + side * 55.0 * ny))
+                if math.hypot(cx - bx, cy - by) >= 15.0:
+                    tx, ty = cx, cy
+        elif stage == 4:
+            tx, ty = 0.0, 0.0
+        dx, dy = tx - bx, ty - by
+        if math.hypot(dx, dy) <= 1e-3:
+            return 0.0
+        base_aim = math.degrees(math.atan2(dy, dx)) % 360.0
+        if self._check_plant_safety_for_shot((bx, by), base_aim, self.min_swing_deg)[0]:
+            return base_aim
+        for off in (12.0, -12.0, 24.0, -24.0, 36.0, -36.0, 48.0, -48.0, 64.0, -64.0, 80.0, -80.0):
+            cand = (base_aim + off) % 360.0
+            if self._check_plant_safety_for_shot((bx, by), cand, self.min_swing_deg)[0]:
+                return cand
+        return base_aim
+
     def execute_align_to_ball(
         self,
         aim_deg: float = 0.0,
@@ -1197,9 +1276,8 @@ class MotionControlNode(Node):
             ball_ok = self._latest_ball_found
 
         if self._auto_align_after_human_swing and p_type != "AI_BOT" and ball_ok and next_ball_xy is not None:
-            bx, by = next_ball_xy
-            inward_aim = math.degrees(math.atan2(-by, -bx)) if (abs(bx) > 1e-3 or abs(by) > 1e-3) else 0.0
-            moved_pose = self.execute_align_to_ball(aim_deg=inward_aim)
+            gate_aim = self._suggest_human_gate_aim(next_ball_xy)
+            moved_pose = self.execute_align_to_ball(aim_deg=gate_aim)
             if moved_pose is not None:
                 return moved_pose
 
@@ -1234,10 +1312,9 @@ class MotionControlNode(Node):
                 p_type = self._current_player_type
                 game_status = self._current_game_status
             if p_type != "AI_BOT" and ball_ok and ball_xy is not None and game_status not in ("FINISHED", "COMPLETED"):
-                bx, by = ball_xy
-                inward_aim = math.degrees(math.atan2(-by, -bx)) if (abs(bx) > 1e-3 or abs(by) > 1e-3) else 0.0
+                gate_aim = self._suggest_human_gate_aim(ball_xy)
                 self._set_busy(False)
-                moved = self.execute_align_to_ball(aim_deg=inward_aim)
+                moved = self.execute_align_to_ball(aim_deg=gate_aim)
                 if moved is not None:
                     return moved
             self._publish_status("IDLE", "안전 홈 복귀 완료")
@@ -1354,7 +1431,10 @@ class MotionControlNode(Node):
             f"[ROBOT READY] tcp={self.tcp_name}, anchor_pose={[round(x, 2) for x in anchor_pose]}, base_yaw={ref_rz:.2f}°"
         )
         current_jog_dir = 0
+        current_jog_speed = 0.0
         prev_rz_val = 0.0
+        last_progress_err = 0.0
+        last_progress_ts = 0.0
         last_loop_ts = time.monotonic()
         last_rz_check_ts = 0.0
         last_rz_pub_ts = 0.0
@@ -1544,18 +1624,49 @@ class MotionControlNode(Node):
 
             was_jogging = current_jog_dir != 0
             cached_yaw: Optional[float] = None
-            timed_out = last_recv > 0.0 and (now - last_recv) > CMD_TIMEOUT_SEC
+            if current_jog_dir == 0:
+                current_jog_speed = 0.0
 
-            if p_type == "AI_BOT" or timed_out:
+            has_cmd = last_recv > 0.0
+            track_timeout = has_cmd and (now - last_recv) > 12.0
+
+            if p_type == "AI_BOT" or track_timeout:
                 if current_jog_dir != 0:
                     current_jog_dir = self._stop_jog(current_jog_dir)
-            elif dirty:
-                diff = rz_val - prev_rz_val
+                    current_jog_speed = 0.0
+            elif has_cmd and (dirty or current_jog_dir != 0 or (now - last_recv) <= 2.0):
+                # 제스처/키보드 누적 오프셋(rz_val: LEFT -, RIGHT +)을 기준 방향(ref_rz) 대비 목표 Yaw(-rz_val)로 폐루프 추종
                 prev_rz_val = rz_val
-                # 제스처 LEFT / A키(diff < 0) -> DR_BASE +Rz(CCW, +cur_d_yaw), RIGHT / D키(diff > 0) -> DR_BASE -Rz(CW, -cur_d_yaw)
-                desired_dir = -1 if diff > 0.05 else (1 if diff < -0.05 else 0)
+                target_d_yaw = max(-self.rz_limit_deg, min(self.rz_limit_deg, -float(rz_val)))
                 cached_yaw = self._get_actual_facing_rz()
                 cur_d_yaw = _wrap_deg(cached_yaw - ref_rz)
+                err_deg = target_d_yaw - cur_d_yaw
+
+                if dirty:
+                    last_progress_err = abs(err_deg)
+                    last_progress_ts = now
+
+                if current_jog_dir != 0:
+                    if abs(err_deg) <= 0.5 or (current_jog_dir * err_deg) <= 0.0:
+                        desired_dir = 0
+                    elif dirty and abs(err_deg) > 1.0:
+                        desired_dir = 1 if err_deg > 0.0 else -1
+                    else:
+                        desired_dir = current_jog_dir
+
+                    if abs(err_deg) <= last_progress_err - 0.25:
+                        last_progress_err = abs(err_deg)
+                        last_progress_ts = now
+                    elif not dirty and (now - last_progress_ts) > 2.5:
+                        desired_dir = 0
+                else:
+                    if abs(err_deg) > 1.0:
+                        desired_dir = 1 if err_deg > 0.0 else -1
+                        last_progress_err = abs(err_deg)
+                        last_progress_ts = now
+                    else:
+                        desired_dir = 0
+
                 if desired_dir == 1 and cur_d_yaw >= self.rz_limit_deg:
                     desired_dir = 0
                 elif desired_dir == -1 and cur_d_yaw <= -self.rz_limit_deg:
@@ -1564,46 +1675,41 @@ class MotionControlNode(Node):
                 if desired_dir != 0:
                     ok_rz, reason_rz = self._check_singularity_and_workspace()
                     if not ok_rz:
-                        self._publish_singularity_alert(f"Rz 회전 차단: {reason_rz}")
+                        self._publish_singularity_alert(
+                            f"Rz 회전 중 정지: {reason_rz}" if current_jog_dir != 0 else f"Rz 회전 차단: {reason_rz}"
+                        )
                         current_jog_dir = self._stop_jog(current_jog_dir)
+                        current_jog_speed = 0.0
                         self._recover_controller_state()
                         desired_dir = 0
 
-                if desired_dir != current_jog_dir:
-                    if desired_dir == 0:
+                if desired_dir == 0:
+                    if current_jog_dir != 0:
                         current_jog_dir = self._stop_jog(current_jog_dir)
-                    else:
-                        self._ensure_gateball_tcp()
+                        current_jog_speed = 0.0
+                else:
+                    target_speed = min(JOG_SPEED_PCT, max(8.0, abs(err_deg) * 1.2))
+                    if desired_dir != current_jog_dir or abs(target_speed - current_jog_speed) >= 6.0:
+                        if current_jog_dir == 0:
+                            self._ensure_gateball_tcp()
                         if not self.dry_run and self.dsr is not None:
-                            speed = JOG_SPEED_PCT * desired_dir
-                            self.dsr.jog(self.dsr.JOG_AXIS_TASK_RZ, self.dsr.DR_BASE, speed)
+                            self.dsr.jog(self.dsr.JOG_AXIS_TASK_RZ, self.dsr.DR_BASE, target_speed * desired_dir)
                         current_jog_dir = desired_dir
+                        current_jog_speed = target_speed
 
-            elif current_jog_dir != 0:
-                ok_rz, reason_rz = self._check_singularity_and_workspace()
-                cached_yaw = self._get_actual_facing_rz()
-                cur_d_yaw = _wrap_deg(cached_yaw - ref_rz)
-                if (
-                    (not ok_rz)
-                    or (current_jog_dir == 1 and cur_d_yaw >= self.rz_limit_deg)
-                    or (current_jog_dir == -1 and cur_d_yaw <= -self.rz_limit_deg)
-                ):
-                    if not ok_rz:
-                        self._publish_singularity_alert(f"Rz 회전 중 정지: {reason_rz}")
-                        self._recover_controller_state()
-                    current_jog_dir = self._stop_jog(current_jog_dir)
-
-            if current_jog_dir != 0 and (self.dry_run or self.dsr is None):
-                # ry=180 하향 자세에서는 ZYZ rz 감소 시 베이스 CCW(+yaw) 회전
-                self._sim_rz_deg = float(self._sim_rz_deg - current_jog_dir * 20.0 * loop_dt)
-                cached_yaw = self._get_actual_facing_rz()
-                d_sim = _wrap_deg(cached_yaw - ref_rz)
-                if d_sim > self.rz_limit_deg:
-                    self._sim_rz_deg = float(self._sim_rz_deg + (d_sim - self.rz_limit_deg))
-                    cached_yaw = None
-                elif d_sim < -self.rz_limit_deg:
-                    self._sim_rz_deg = float(self._sim_rz_deg + (d_sim + self.rz_limit_deg))
-                    cached_yaw = None
+                if current_jog_dir != 0 and (self.dry_run or self.dsr is None):
+                    # ry=180 하향 자세에서는 ZYZ rz 감소 시 베이스 CCW(+yaw) 회전
+                    sim_rate = max(6.0, min(28.0, abs(err_deg) * 2.5))
+                    sim_step = min(abs(err_deg), sim_rate * loop_dt)
+                    self._sim_rz_deg = float(self._sim_rz_deg - current_jog_dir * sim_step)
+                    cached_yaw = self._get_actual_facing_rz()
+                    d_sim = _wrap_deg(cached_yaw - ref_rz)
+                    if d_sim > self.rz_limit_deg:
+                        self._sim_rz_deg = float(self._sim_rz_deg + (d_sim - self.rz_limit_deg))
+                        cached_yaw = None
+                    elif d_sim < -self.rz_limit_deg:
+                        self._sim_rz_deg = float(self._sim_rz_deg + (d_sim + self.rz_limit_deg))
+                        cached_yaw = None
 
             just_stopped = was_jogging and (current_jog_dir == 0)
             poll_interval = 0.04 if (current_jog_dir != 0 or self._aligned_robot_rz_deg is not None) else 0.40

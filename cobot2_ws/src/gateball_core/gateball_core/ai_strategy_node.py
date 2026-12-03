@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import random
 import threading
 import time
 from typing import Any, Dict, List, Optional, Set, Tuple
@@ -67,14 +68,9 @@ def _live_scan_payload(msg: FieldScan, received: float) -> Dict[str, Any]:
     if msg.header.frame_id != "arena_mm":
         return data
     if not (
-        len(msg.ball_ids) == len(msg.ball_positions) == len(msg.balls_in_bounds) == len(msg.ball_colors) == 1
+        len(msg.ball_ids) == len(msg.ball_positions) == len(msg.balls_in_bounds) == len(msg.ball_colors)
+        and len(msg.ball_ids) in (1, 2)
     ):
-        return data
-    if msg.ball_ids[0] not in ("b_white", "b_red") or not msg.balls_in_bounds[0]:
-        return data
-    p = msg.ball_positions[0]
-    xyz = tuple(float(v) for v in (p.x, p.y, p.z))
-    if not all(math.isfinite(v) for v in xyz) or max(abs(xyz[0]), abs(xyz[1])) > 225.0:
         return data
     if not (len(msg.gate_numbers) == len(msg.gate_positions) == len(msg.gate_angles_deg)):
         return data
@@ -85,14 +81,20 @@ def _live_scan_payload(msg: FieldScan, received: float) -> Dict[str, Any]:
         if not all(math.isfinite(v) for v in (x, y, angle)) or max(abs(x), abs(y)) > 225.0:
             return data
         data["gates"].append({"gate_number": int(n), "base_coords": {"x": x, "y": y}, "angle_deg": angle})
-    data["balls"] = [
-        {
-            "ball_id": str(msg.ball_ids[0]),
-            "color": str(msg.ball_colors[0]).upper(),
-            "is_in_bounds": True,
-            "base_coords": dict(zip(("x", "y", "z"), xyz)),
-        }
-    ]
+    for bid, bpos, binb, bcol in zip(msg.ball_ids, msg.ball_positions, msg.balls_in_bounds, msg.ball_colors):
+        if bid not in ("b_white", "b_red", "b_orange") or not binb:
+            continue
+        xyz = tuple(float(v) for v in (bpos.x, bpos.y, bpos.z))
+        if not all(math.isfinite(v) for v in xyz) or max(abs(xyz[0]), abs(xyz[1])) > 225.0:
+            continue
+        data["balls"].append(
+            {
+                "ball_id": str(bid),
+                "color": str(bcol).upper(),
+                "is_in_bounds": True,
+                "base_coords": dict(zip(("x", "y", "z"), xyz)),
+            }
+        )
     return data
 
 
@@ -139,6 +141,7 @@ def _state_signature(msg: GameState) -> Tuple[Any, ...]:
         int(msg.white_score),
         int(msg.red_gate_progress),
         int(msg.white_gate_progress),
+        (str(getattr(msg, "difficulty", "") or "NORMAL").strip().upper() or "NORMAL"),
     )
 
 
@@ -354,6 +357,7 @@ class AIStrategyNode(Node):
             "white_score": int(msg.white_score),
             "red_gate_progress": int(msg.red_gate_progress),
             "white_gate_progress": int(msg.white_gate_progress),
+            "difficulty": sig[10],
         }
         worker = threading.Thread(
             target=self._run_plan_and_strike,
@@ -482,7 +486,14 @@ class AIStrategyNode(Node):
         friction_factor: float,
         plant_obstacles: Optional[List[Dict[str, Any]]] = None,
         solo: bool = False,
+        difficulty: str = "NORMAL",
+        score_gap: int = 0,
+        human_gate_progress: int = 1,
     ) -> Optional[Tuple[Dict[str, Any], float, float, float, str]]:
+        diff = str(difficulty or "NORMAL").strip().upper()
+        if diff not in ("EASY", "NORMAL", "HARD"):
+            diff = "NORMAL"
+
         if solo:
             plan = plan_gateball_geometry_target(
                 robot_ball=robot_ball,
@@ -523,22 +534,82 @@ class AIStrategyNode(Node):
             llm_out["voice_comment"] = explanation
             return plan, aim_deg, dist_mm, power_pct, plan["strategy"]
 
-        strategy = llm_out["strategy"]
-        obstacles: List[Dict[str, Any]] = []
-        if opponent_ball is not None and strategy != "SPARK_ATTACK":
-            opp_coords = dict(opponent_ball.get("base_coords", opponent_ball))
-            opp_coords["radius_mm"] = 12.5
-            obstacles.append(opp_coords)
+        # ---- AI_VS_HUMAN 난이도별(EASY / NORMAL / HARD) 전술 & 정밀도 분기 ----
+        if diff == "EASY":
+            target_pos = target_gate if target_gate is not None else goal_pole
+            aim_deg, dist_mm = calculate_aim_and_distance(robot_ball, target_pos)
+            err = random.uniform(6.0, 10.0) * random.choice((-1.0, 1.0))
+            aim_deg = round((aim_deg + err + 180.0) % 360.0 - 180.0, 2)
+            base_pwr = distance_to_power(dist_mm, friction_factor=1.0, max_range_mm=self.arena_max_range_mm)
+            power_pct = round(max(15.0, min(90.0, base_pwr + random.uniform(-12.0, 12.0))), 1)
+            llm_out["tactical_intent"] = "난이도(하): 목표 게이트 방향 단순 직선 조준"
+            llm_out["voice_comment"] = "일단 목표 쪽으로 가볍게 쳐볼게요!"
+            return target_pos, aim_deg, dist_mm, power_pct, "PASS_GATE"
 
+        obstacles: List[Dict[str, Any]] = []
         for g in gates:
             if int(g.get("gate_number", -1)) == target_gate_num:
                 continue
             gc = dict(g.get("base_coords", g))
             gc["radius_mm"] = 8.0
             obstacles.append(gc)
-
         if plant_obstacles:
             obstacles.extend(plant_obstacles)
+
+        # HARD 난이도: 불리하거나 상대가 막판(3게이트 이상)이면 스파크 견제(상대 공 밀어내기) 적극 평가
+        if diff == "HARD" and opponent_ball is not None:
+            opp_aim, opp_dist = calculate_aim_and_distance(robot_ball, opponent_ball)
+            should_spark = (
+                llm_out.get("strategy") == "SPARK_ATTACK"
+                or score_gap < 0
+                or int(human_gate_progress) >= 3
+            )
+            if (
+                should_spark
+                and 18.0 <= opp_dist <= self.arena_max_range_mm * 0.85
+                and check_line_of_sight(robot_ball, opponent_ball, obstacles, clearance_mm=10.0)
+            ):
+                pwr = distance_to_power(opp_dist, friction_factor=friction_factor, max_range_mm=self.arena_max_range_mm)
+                pwr = round(min(100.0, pwr + 15.0), 1)
+                llm_out["tactical_intent"] = "난이도(상): 상대 흰공을 밀어내어 진로를 방해합니다."
+                llm_out["voice_comment"] = "상대 흰공을 밀어내고 주도권을 가져오겠습니다!"
+                return opponent_ball, opp_aim, opp_dist, pwr, "SPARK_ATTACK"
+
+        eff_k = friction_factor if diff == "HARD" else round(0.5 + 0.5 * float(friction_factor), 3)
+        geo_plan = plan_gateball_geometry_target(
+            robot_ball=robot_ball,
+            gates=gates,
+            target_gate_num=target_gate_num,
+            goal_pole=goal_pole,
+            max_range=self.arena_max_range_mm,
+            friction=eff_k,
+            plant_obstacles=plant_obstacles,
+            opponent_ball=opponent_ball,
+        )
+        if geo_plan is not None:
+            aim_deg, dist_mm = calculate_aim_and_distance(robot_ball, geo_plan["target"])
+            power_pct = distance_to_power(
+                dist_mm,
+                friction_factor=eff_k,
+                max_range_mm=self.arena_max_range_mm,
+            )
+            if geo_plan.get("reason") == "direct_gate_crossing":
+                boost = GATE_CROSSING_POWER_BOOST_PCT if diff == "HARD" else 5.0
+                power_pct = round(min(100.0, power_pct + boost), 1)
+            if diff == "NORMAL":
+                aim_deg = round((aim_deg + random.uniform(-3.0, 3.0) + 180.0) % 360.0 - 180.0, 2)
+                power_pct = round(max(15.0, min(100.0, power_pct + random.uniform(-5.0, 5.0))), 1)
+                llm_out["voice_comment"] = "안정적인 각도로 코스를 공략하겠습니다."
+            else:
+                llm_out["voice_comment"] = llm_out.get("voice_comment") or "경사와 장애물까지 계산해 정밀 타격합니다!"
+            return geo_plan, aim_deg, dist_mm, power_pct, geo_plan["strategy"]
+
+        # 기하 플래너가 경로를 못 찾았을 때의 폴백 (기존 장애물 우회 + 스파크)
+        strategy = llm_out["strategy"]
+        if opponent_ball is not None and strategy != "SPARK_ATTACK":
+            opp_coords = dict(opponent_ball.get("base_coords", opponent_ball))
+            opp_coords["radius_mm"] = 12.5
+            obstacles.append(opp_coords)
 
         if strategy == "SPARK_ATTACK" and opponent_ball is not None:
             target_pos = opponent_ball
@@ -566,11 +637,14 @@ class AIStrategyNode(Node):
         aim_deg, dist_mm = calculate_aim_and_distance(robot_ball, target_pos)
         power_pct = distance_to_power(
             dist_mm,
-            friction_factor=friction_factor,
+            friction_factor=eff_k,
             max_range_mm=self.arena_max_range_mm,
         )
         if strategy == "PASS_GATE" and target_pos is target_gate:
-            power_pct = round(min(100.0, power_pct + GATE_CROSSING_POWER_BOOST_PCT), 1)
+            power_pct = round(min(100.0, power_pct + (GATE_CROSSING_POWER_BOOST_PCT if diff == "HARD" else 5.0)), 1)
+        if diff == "NORMAL":
+            aim_deg = round((aim_deg + random.uniform(-3.0, 3.0) + 180.0) % 360.0 - 180.0, 2)
+            power_pct = round(max(15.0, min(100.0, power_pct + random.uniform(-5.0, 5.0))), 1)
         return target_pos, aim_deg, dist_mm, power_pct, strategy
 
     def _publish_preview_commentary(self, state: Dict[str, Any], plan: Dict[str, Any], cmd: ShotCommand) -> None:
@@ -642,6 +716,11 @@ class AIStrategyNode(Node):
                 self.get_logger().warning("AI_SOLO: no fresh valid live scan; shot withheld")
                 return self._pre_dispatch_retry(state, "live_scan_not_ready")
             latest_scan = dict(latest_scan, balls=live_before["balls"], gates=live_before["gates"])
+        elif not solo:
+            with self._state_lock:
+                live_vs = self._fresh_solo_scan_locked(state)
+            if live_vs is not None:
+                latest_scan = dict(latest_scan, balls=live_vs["balls"], gates=live_vs["gates"])
 
         players = (game or {}).get("players", [])
         ai_player = next(
@@ -652,10 +731,22 @@ class AIStrategyNode(Node):
             None,
         )
         human_player = next((p for p in players if p is not ai_player), None)
+        difficulty = (
+            str(state.get("difficulty") or (ai_player or {}).get("ai_settings", {}).get("difficulty") or "NORMAL")
+            .strip()
+            .upper()
+        )
+        if difficulty not in ("EASY", "NORMAL", "HARD"):
+            difficulty = "NORMAL"
 
         desired_ball_id = (ai_player or {}).get("ball_id", "b_red")
         balls = latest_scan.get("balls", [])
-        robot_ball = next((b for b in balls if b.get("ball_id") == desired_ball_id), None)
+        robot_ball = next(
+            (b for b in balls if b.get("ball_id") in (desired_ball_id, "b_orange") and b.get("ball_id") != "b_white"),
+            None,
+        )
+        if robot_ball is None:
+            robot_ball = next((b for b in balls if b.get("ball_id") == desired_ball_id), None)
         if robot_ball is None and balls:
             robot_ball = next((b for b in balls if b.get("ball_id") == "b_white"), balls[0])
         if robot_ball is None:
@@ -666,8 +757,8 @@ class AIStrategyNode(Node):
         opponent_ball = next((b for b in balls if b.get("ball_id") != robot_ball_id), None)
 
         target_gate_num = int(
-            (ai_player or {}).get("gate_progress")
-            or state.get("red_gate_progress")
+            state.get("red_gate_progress")
+            or (ai_player or {}).get("gate_progress")
             or 1
         )
         if solo:
@@ -695,7 +786,8 @@ class AIStrategyNode(Node):
         retry_key = (gid, turn_num - 1)
         misshot_retry = False
         if (
-            prev_shot_log is not None
+            (solo or difficulty == "HARD")
+            and prev_shot_log is not None
             and retry_key not in self._retried_turns
             and is_misshot(prev_shot_log, prev_scan_before, prev_scan_after, ball_id=robot_ball_id)
         ):
@@ -712,12 +804,14 @@ class AIStrategyNode(Node):
 
         ai_score = int((ai_player or {}).get("current_score", state.get("red_score", 0)))
         human_score = int((human_player or {}).get("current_score", state.get("white_score", 0)))
+        human_gate_prog = int(state.get("white_gate_progress") or (human_player or {}).get("gate_progress") or 1)
         default_target_id = f"gate_{target_gate_num}" if target_gate_num <= 3 else "goal_pole"
         plant_obstacles = load_plant_obstacles(self.locked_plants_path)
 
         board_context = {
             "game_id": gid,
             "turn_number": turn_num,
+            "difficulty": difficulty,
             "robot_ball": robot_ball.get("base_coords", {}),
             "opponent_ball": opponent_ball.get("base_coords", {}) if opponent_ball else None,
             "target_gate_num": target_gate_num,
@@ -734,6 +828,7 @@ class AIStrategyNode(Node):
                 for o in plant_obstacles
             ],
             "score_gap": ai_score - human_score,
+            "human_gate_progress": human_gate_prog,
             "friction_factor": friction_k,
             "misshot_retry": misshot_retry,
             "default_target_id": default_target_id,
@@ -748,8 +843,17 @@ class AIStrategyNode(Node):
                 "confidence": 1.0,
                 "voice_comment": "방금 샷이 빗나가서 한 번 더 정확히 노려보겠습니다!",
             }
-        else:
+        elif solo or difficulty == "HARD":
             llm_out = self._ask_llm_strategy(board_context)
+        else:
+            llm_out = {
+                "model": f"deterministic_{difficulty.lower()}",
+                "strategy": "PASS_GATE",
+                "target_object_id": default_target_id,
+                "tactical_intent": f"난이도({difficulty}) 기반 전략",
+                "confidence": 0.85,
+                "voice_comment": "목표 지점을 향해 안정적으로 타격하겠습니다.",
+            }
 
         selected = self._select_target_and_math(
             robot_ball=robot_ball,
@@ -762,6 +866,9 @@ class AIStrategyNode(Node):
             friction_factor=friction_k,
             plant_obstacles=plant_obstacles,
             solo=solo,
+            difficulty=difficulty,
+            score_gap=(ai_score - human_score),
+            human_gate_progress=human_gate_prog,
         )
         if selected is None:
             self.get_logger().warning("[AI_SOLO_GEOMETRY] no feasible 2D route; no command")

@@ -214,6 +214,11 @@ pub struct GameState {
     #[allow(missing_docs)]
     pub white_gate_progress: i32,
 
+
+    // This member is not documented.
+    #[allow(missing_docs)]
+    pub difficulty: std::string::String,
+
 }
 
 
@@ -240,6 +245,7 @@ impl rosidl_runtime_rs::Message for GameState {
         white_score: msg.white_score,
         red_gate_progress: msg.red_gate_progress,
         white_gate_progress: msg.white_gate_progress,
+        difficulty: msg.difficulty.as_str().into(),
       }),
       std::borrow::Cow::Borrowed(msg) => std::borrow::Cow::Owned(Self::RmwMsg {
         game_id: msg.game_id.as_str().into(),
@@ -252,6 +258,7 @@ impl rosidl_runtime_rs::Message for GameState {
       white_score: msg.white_score,
       red_gate_progress: msg.red_gate_progress,
       white_gate_progress: msg.white_gate_progress,
+        difficulty: msg.difficulty.as_str().into(),
       })
     }
   }
@@ -268,6 +275,7 @@ impl rosidl_runtime_rs::Message for GameState {
       white_score: msg.white_score,
       red_gate_progress: msg.red_gate_progress,
       white_gate_progress: msg.white_gate_progress,
+      difficulty: msg.difficulty.to_string(),
     }
   }
 }

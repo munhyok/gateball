@@ -11,6 +11,8 @@ import numpy as np
 import pyvista as pv
 import trimesh
 
+from depth_roi import warp_depth_roi, masked_gaussian, compute_roi_height
+
 try:
     from sensor_msgs.msg import CameraInfo
 
@@ -22,22 +24,26 @@ except ImportError:
 
 class VisionTerrainMixin:
     DEPTH_COURT_CFG = {
+        "depth_manual_roi": True,
+        "depth_roi_erode_px": 2,
+        "depth_default_roi_640": [[150.0, 70.0], [490.0, 70.0], [490.0, 410.0], [150.0, 410.0]],
+        "depth_auto_expand_px": 6.0,
         "valid_min_mm": 220.0,
         "valid_max_mm": 1450.0,
         "min_valid_pixel_ratio": 0.30,
-        "max_camera_tilt_deg": 24.0,
-        "max_plane_residual_mm": 10.0,
-        "mat_rise_min_mm": 3.5,
+        "max_camera_tilt_deg": 32.0,
+        "max_plane_residual_mm": 12.0,
+        "mat_rise_min_mm": 2.2,
         "mat_rise_max_mm": 135.0,
-        "frame_margin_px": 6,
-        "max_floor_intrusion": 0.18,
-        "edge_step_min_mm": 3.0,
-        "edge_inlier_min_ratio": 0.65,
+        "frame_margin_px": 2,
+        "max_floor_intrusion": 0.24,
+        "edge_step_min_mm": 1.8,
+        "edge_inlier_min_ratio": 0.50,
         "court_real_mm": 450.0,
-        "side_tol_mm": 80.0,
-        "max_aspect_ratio": 1.28,
-        "corner_angle_min_deg": 70.0,
-        "corner_angle_max_deg": 110.0,
+        "side_tol_mm": 120.0,
+        "max_aspect_ratio": 1.42,
+        "corner_angle_min_deg": 60.0,
+        "corner_angle_max_deg": 120.0,
         "default_fx_640": 386.0,
         "default_fy_640": 386.0,
         "lock_hold_sec": 1.5,
@@ -63,16 +69,35 @@ class VisionTerrainMixin:
         )
         return bgr, depth.astype(np.float32)
 
+    def _get_default_depth_roi_pts(self, width: int, height: int) -> list:
+        """640x480 기준 기본 Depth ROI 4점을 현재 Depth 해상도에 맞게 스케일링해 반환합니다."""
+        w = max(int(width), 16)
+        h = max(int(height), 16)
+        base = self.DEPTH_COURT_CFG.get(
+            "depth_default_roi_640",
+            [[150.0, 70.0], [490.0, 70.0], [490.0, 410.0], [150.0, 410.0]],
+        )
+        sx = float(w) / 640.0
+        sy = float(h) / 480.0
+        pts = np.asarray(base, dtype=np.float32).reshape(4, 2).copy()
+        pts[:, 0] = np.clip(pts[:, 0] * sx, 0.0, float(w - 1))
+        pts[:, 1] = np.clip(pts[:, 1] * sy, 0.0, float(h - 1))
+        return pts.tolist()
+
     def _depth_to_colormap_bgr(self, depth_arr: np.ndarray, draw_edges: bool = True) -> np.ndarray:
         h, w = depth_arr.shape[:2]
         valid = (depth_arr > 200.0) & (depth_arr < 1500.0)
-        roi = depth_arr[h // 4 : (3 * h) // 4, w // 8 : (5 * w) // 8]
-        roi_valid = (roi > 200.0) & (roi < 1500.0)
-        med = (
-            float(np.median(roi[roi_valid]))
-            if np.any(roi_valid)
-            else (float(np.median(depth_arr[valid])) if np.any(valid) else 700.0)
-        )
+        src_roi_mask = getattr(self, "_depth_roi_source_mask", None)
+        if src_roi_mask is not None and src_roi_mask.shape == (h, w) and np.any(valid & src_roi_mask):
+            med = float(np.median(depth_arr[valid & src_roi_mask]))
+        else:
+            roi = depth_arr[h // 4 : (3 * h) // 4, w // 4 : (3 * w) // 4]
+            roi_valid = (roi > 200.0) & (roi < 1500.0)
+            med = (
+                float(np.median(roi[roi_valid]))
+                if np.any(roi_valid)
+                else (float(np.median(depth_arr[valid])) if np.any(valid) else 700.0)
+            )
         center = med if getattr(self, "_disp_d_center", None) is None else (0.92 * self._disp_d_center + 0.08 * med)
         self._disp_d_center = center
 
@@ -304,34 +329,61 @@ class VisionTerrainMixin:
         warped = cv2.warpPerspective(bgr2, M0, (sz, sz))
         hsv = cv2.cvtColor(warped, cv2.COLOR_BGR2HSV)
         grass_m = cv2.inRange(hsv, np.array([34, 42, 15]), np.array([94, 255, 245]))
+        pole_m = cv2.inRange(hsv, np.array([20, 100, 75]), np.array([38, 255, 255]))
         not_grass = cv2.bitwise_not(grass_m)
 
-        masks = {
-            1: cv2.bitwise_and(
-                cv2.inRange(hsv, np.array([0, 65, 50]), np.array([8, 255, 255]))
-                | cv2.inRange(hsv, np.array([165, 60, 50]), np.array([179, 255, 255])),
-                not_grass,
-            ),
-            2: cv2.bitwise_and(cv2.inRange(hsv, np.array([8, 65, 70]), np.array([36, 255, 255])), not_grass),
-            3: cv2.bitwise_and(cv2.inRange(hsv, np.array([88, 45, 55]), np.array([136, 255, 255])), not_grass),
-        }
+        pink_m = cv2.bitwise_and(cv2.inRange(hsv, np.array([145, 65, 50]), np.array([169, 255, 255])), not_grass)
+        orange_m = cv2.bitwise_and(
+            cv2.inRange(hsv, np.array([8, 65, 70]), np.array([36, 255, 255])),
+            cv2.bitwise_and(not_grass, cv2.bitwise_not(pole_m)),
+        )
+        red_raw = (
+            cv2.inRange(hsv, np.array([0, 65, 50]), np.array([8, 255, 255]))
+            | cv2.inRange(hsv, np.array([165, 60, 50]), np.array([179, 255, 255]))
+        )
+        red_m = cv2.bitwise_and(red_raw, cv2.bitwise_and(not_grass, cv2.bitwise_not(pink_m)))
+        blue_m = cv2.bitwise_and(cv2.inRange(hsv, np.array([100, 65, 55]), np.array([136, 255, 255])), not_grass)
 
-        obs_uv = {}
-        for gid, m_img in masks.items():
-            if gid not in ref_gates:
-                continue
-            m_clean = cv2.morphologyEx(m_img, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8), iterations=1)
+        def _pick_gate_uv(m_img):
+            m_clean = cv2.morphologyEx(m_img, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8), iterations=1)
             cnts, _ = cv2.findContours(m_clean, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
             if not cnts:
-                continue
-            c_best = max(cnts, key=cv2.contourArea)
-            if cv2.contourArea(c_best) < 8.0:
-                continue
+                return None
+            bar_choices = []
+            for c in cnts:
+                a = cv2.contourArea(c)
+                if a < 10.0:
+                    continue
+                rect = cv2.minAreaRect(c)
+                l, s = sorted(rect[1], reverse=True)
+                if l >= 8.0 and (l / max(s, 1.0)) >= 1.45:
+                    bar_choices.append((a * min(l / max(s, 1.0), 6.0), c))
+            if bar_choices:
+                c_best = max(bar_choices, key=lambda item: item[0])[1]
+            else:
+                c_best = max(cnts, key=cv2.contourArea)
+                if cv2.contourArea(c_best) < 10.0:
+                    return None
             mm = cv2.moments(c_best)
-            if mm["m00"] > 0:
-                nx = (mm["m10"] / mm["m00"]) / (sz * 0.5) - 1.0
-                ny = 1.0 - (mm["m01"] / mm["m00"]) / (sz * 0.5)
-                obs_uv[gid] = (nx, ny)
+            if mm["m00"] <= 0:
+                return None
+            nx = (mm["m10"] / mm["m00"]) / (sz * 0.5) - 1.0
+            ny = 1.0 - (mm["m01"] / mm["m00"]) / (sz * 0.5)
+            return (nx, ny)
+
+        obs_uv = {}
+        if 1 in ref_gates:
+            uv1 = _pick_gate_uv(red_m)
+            if uv1 is not None:
+                obs_uv[1] = uv1
+        if 2 in ref_gates:
+            uv2 = _pick_gate_uv(pink_m) or _pick_gate_uv(orange_m)
+            if uv2 is not None:
+                obs_uv[2] = uv2
+        if 3 in ref_gates:
+            uv3 = _pick_gate_uv(blue_m)
+            if uv3 is not None:
+                obs_uv[3] = uv3
 
         if len(obs_uv) < 2:
             return quad4
@@ -360,6 +412,39 @@ class VisionTerrainMixin:
         if best_shift != 0 and (best_err / len(obs_uv)) < 0.55:
             return np.roll(quad4, -best_shift, axis=0)
         return quad4
+
+    def _ensure_cam2_pts2_aligned_with_gates(self, bgr2: np.ndarray, force: bool = False) -> bool:
+        """저장된 pts2가 게이트 배치와 90°/180° 어긋난 경우 자동 회전 보정 (H_cam2_to_mm 미보정 시)."""
+        if not force and getattr(self, "_cam2_pts2_auto_aligned", False):
+            return False
+        if getattr(self, "H_cam2_to_mm", None) is not None:
+            self._cam2_pts2_auto_aligned = True
+            return False
+        pts2 = getattr(self, "pts2", None)
+        if bgr2 is None or pts2 is None or len(pts2) != 4:
+            return False
+        ref_gates = getattr(self, "locked_gates_pose_mm", None) or getattr(self, "gates_pose_mm", {})
+        if len(ref_gates) < 2:
+            return False
+
+        self._cam2_pts2_auto_aligned = True
+        cur = np.asarray(pts2, dtype=np.float32).reshape(4, 2)
+        aligned = self._align_cam2_quad_to_cam1_gates(bgr2, cur)
+        if float(np.max(np.linalg.norm(aligned - cur, axis=1))) <= 5.0:
+            return False
+
+        self.pts2 = aligned.tolist()
+        if hasattr(self, "corners2_path") and self.corners2_path:
+            try:
+                np.save(self.corners2_path, np.array(self.pts2, dtype=np.float32))
+            except Exception:
+                pass
+        if hasattr(self, "_invalidate_cam2_detector"):
+            self._invalidate_cam2_detector()
+        dash = getattr(self, "cam2_debug_dashboard", None)
+        if dash is not None:
+            dash.append_log("CAM2 모서리 방향 자동 보정 (게이트 기준 회전 동기화)")
+        return True
 
     def detect_cam2_grass_auto(self, bgr2: np.ndarray):
         """측면/대각선 보조캠 전용 초록 잔디 매트 4꼭짓점 자동 검출 + 신뢰도 점수(0~1) 반환"""
@@ -719,6 +804,9 @@ class VisionTerrainMixin:
                     hist.clear()
                 hist.append(quad.copy())
                 stable_quad = np.median(np.stack(list(hist), axis=0), axis=0).astype(np.float32)
+                expand_px = float(cfg_d.get("depth_auto_expand_px", 0.0) or 0.0)
+                if expand_px > 0.0:
+                    stable_quad = self._expand_quad_px(stable_quad, expand_px, dw, dh)
 
                 ok_msg = f"검증 통과 ({w_avg:.0f}×{h_avg:.0f}mm, 단차 {step_mm:.1f}mm, 직선 {inlier_ratio*100:.0f}%)"
                 return True, stable_quad, ok_msg, diag
@@ -726,6 +814,21 @@ class VisionTerrainMixin:
         if hasattr(self, "_depth_quad_history"):
             self._depth_quad_history.clear()
         return False, best_fail_quad, reject_reason, diag
+
+    @staticmethod
+    def _expand_quad_px(quad: np.ndarray, expand_px: float, width: int, height: int) -> np.ndarray:
+        """검출된 사각형 각 변을 바깥쪽으로 expand_px 만큼 넉넉히 확장합니다."""
+        q = np.asarray(quad, dtype=np.float32).copy()
+        if q.shape != (4, 2) or expand_px <= 0.0:
+            return q
+        center = np.mean(q, axis=0)
+        vecs = q - center
+        norms = np.linalg.norm(vecs, axis=1, keepdims=True)
+        norms = np.where(norms > 1e-3, norms, 1.0)
+        q_out = q + (vecs / norms) * (float(expand_px) * 1.4142135)
+        q_out[:, 0] = np.clip(q_out[:, 0], 0.0, float(max(width - 1, 1)))
+        q_out[:, 1] = np.clip(q_out[:, 1], 0.0, float(max(height - 1, 1)))
+        return q_out.astype(np.float32)
 
     def auto_detect_depth_court_corners(self, depth_arr: np.ndarray, bgr_shape=None):
         ok, quad, _, _ = self.validate_depth_court_strict(depth_arr)
@@ -740,7 +843,10 @@ class VisionTerrainMixin:
             return None
 
         d_f32 = np.asarray(d_warp, dtype=np.float32)
-        valid = (d_f32 > 200.0) & (d_f32 < 1500.0)
+        valid = np.isfinite(d_f32) & (d_f32 > 200.0) & (d_f32 < 1500.0)
+        roi_valid = getattr(self, "latest_warped_depth_valid_mask", None)
+        if roi_valid is not None and roi_valid.shape == d_f32.shape:
+            valid &= roi_valid
         if not np.any(valid):
             return None
 
@@ -750,6 +856,11 @@ class VisionTerrainMixin:
             else None
         )
         if floor_ref is not None:
+            floor_valid = getattr(self, "_floor_valid_mask", None)
+            if floor_valid is not None and floor_valid.shape == d_f32.shape:
+                valid &= floor_valid
+            if not np.any(valid):
+                return None
             rise = np.where(valid, np.asarray(floor_ref, dtype=np.float32) - d_f32, 0.0).astype(np.float32)
         else:
             med_val = float(np.median(d_f32[valid]))
@@ -760,15 +871,15 @@ class VisionTerrainMixin:
             bg_f32 = d_min + (cv2.medianBlur(filled_u8, 25).astype(np.float32) / 255.0) * span
             rise = np.where(valid, bg_f32 - d_f32, 0.0).astype(np.float32)
 
-        rise = cv2.GaussianBlur(rise, (5, 5), 0)
+        rise = masked_gaussian(rise, valid, 5)
         h, w = rise.shape[:2]
         yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
         x_mm_grid = (xx / float(max(w - 1, 1))) * self.size_mm - (self.size_mm / 2.0)
         y_mm_grid = (self.size_mm / 2.0) - (yy / float(max(h - 1, 1))) * self.size_mm
 
-        mask = (rise >= 6.0) & (np.hypot(x_mm_grid, y_mm_grid) <= 125.0)
+        mask = valid & (rise >= 6.0) & (np.hypot(x_mm_grid, y_mm_grid) <= 125.0)
         if not np.any(mask):
-            mask = rise >= 5.0
+            mask = valid & (rise >= 5.0)
         if not np.any(mask):
             return None
 
@@ -807,8 +918,30 @@ class VisionTerrainMixin:
             angle_deg += 90.0
         return (float(x_mm), float(y_mm), -float(angle_deg)), (float(cx), float(cy)), cv2.boxPoints(rect)
 
+    def _mm_to_warp_px(self, x_mm: float, y_mm: float):
+        u = ((float(x_mm) + self.size_mm / 2.0) / self.size_mm) * self.warp_size
+        v = ((self.size_mm / 2.0 - float(y_mm)) / self.size_mm) * self.warp_size
+        return (u, v)
+
+    def _cam2_pole_px_in_warp(self, pole_xy):
+        px_mm, py_mm = float(pole_xy[0]), float(pole_xy[1])
+        H_mat = getattr(self, "H_cam2_to_mm", None)
+        if H_mat is not None:
+            try:
+                H_inv = np.linalg.inv(H_mat)
+                uv = cv2.perspectiveTransform(
+                    np.array([[[px_mm, py_mm]]], dtype=np.float32), H_inv
+                )[0][0]
+                return (float(uv[0]), float(uv[1]))
+            except Exception:
+                pass
+        ox, oy = getattr(self, "_cam2_offset_mm", (0.0, 0.0))
+        return self._mm_to_warp_px(px_mm - float(ox), py_mm - float(oy))
+
     def _detect_scene(self, warped_bgr: np.ndarray, track_gates: bool = True):
-        is_cam2_call = warped_bgr is getattr(self, "latest_warped_bgr2", None)
+        is_cam2_call = bool(getattr(self, "_in_cam2_detect", False)) or (
+            warped_bgr is getattr(self, "latest_warped_bgr2", None)
+        )
         hsv = cv2.cvtColor(warped_bgr, cv2.COLOR_BGR2HSV)
         lab = cv2.cvtColor(warped_bgr, cv2.COLOR_BGR2LAB)
         k_small = np.ones((3, 3), np.uint8)
@@ -857,32 +990,68 @@ class VisionTerrainMixin:
 
             self._gate_miss_streak = miss_map
 
-            d_pole = self._detect_goalstick_from_depth()
-            best_pole_xy, best_pole_px = d_pole if d_pole is not None else (None, None)
-            if best_pole_xy is None:
-                fg_center = cv2.bitwise_and(
-                    cv2.bitwise_not(grass_mask),
-                    cv2.inRange(hsv, np.array([12, 55, 75]), np.array([38, 255, 255])),
-                )
-                fg_center = cv2.morphologyEx(cv2.morphologyEx(fg_center, cv2.MORPH_OPEN, k_small), cv2.MORPH_CLOSE, k_small)
-                center_roi = np.zeros_like(fg_center)
-                cv2.circle(center_roi, (self.warp_size // 2, self.warp_size // 2), int(round((75.0 / self.size_mm) * self.warp_size)), 255, -1)
-                fg_center = cv2.bitwise_and(fg_center, center_roi)
-                c_cnts, _ = cv2.findContours(fg_center, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-                best_p_score = -1e9
-                for cnt in c_cnts:
-                    area = cv2.contourArea(cnt)
-                    if 3.0 <= area <= 280.0:
-                        rw, rh = cv2.minAreaRect(cnt)[1]
-                        if (max(rw, rh) / max(min(rw, rh), 1.0)) <= 2.6 and max(rw, rh) <= 24.0:
-                            m = cv2.moments(cnt)
-                            if m["m00"] > 0:
-                                cx, cy = m["m10"] / m["m00"], m["m01"] / m["m00"]
-                                x_mm = (cx / self.warp_size) * self.size_mm - (self.size_mm / 2.0)
-                                y_mm = (self.size_mm / 2.0) - (cy / self.warp_size) * self.size_mm
-                                sc = 120.0 - float(np.hypot(x_mm, y_mm)) + 0.25 * area
-                                if sc > best_p_score:
-                                    best_p_score, best_pole_xy, best_pole_px = sc, (float(x_mm), float(y_mm)), (float(cx), float(cy))
+            # 골스틱: 노란색 사각형/마름모 프리즘 우선 탐지 (원형 오검출 배제), 미검출 시 Depth 폴백
+            white_cand_prelim = cv2.bitwise_and(
+                cv2.bitwise_or(
+                    cv2.inRange(hsv, np.array([0, 0, 175]), np.array([179, 88, 255])),
+                    cv2.inRange(lab, np.array([185, 114, 114]), np.array([255, 144, 146])),
+                ),
+                cv2.bitwise_not(grass_mask),
+            )
+            fg_center = cv2.bitwise_and(
+                cv2.bitwise_not(grass_mask),
+                cv2.inRange(hsv, np.array([12, 55, 75]), np.array([38, 255, 255])),
+            )
+            fg_center = cv2.morphologyEx(cv2.morphologyEx(fg_center, cv2.MORPH_OPEN, k_small), cv2.MORPH_CLOSE, k_small)
+            center_roi = np.zeros_like(fg_center)
+            cv2.circle(center_roi, (self.warp_size // 2, self.warp_size // 2), int(round((85.0 / self.size_mm) * self.warp_size)), 255, -1)
+            fg_center = cv2.bitwise_and(fg_center, center_roi)
+            c_cnts, _ = cv2.findContours(fg_center, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+            best_p_score, best_pole_xy, best_pole_px, best_pole_cnt = -1e9, None, None, None
+            for cnt in c_cnts:
+                area = cv2.contourArea(cnt)
+                if not (12.0 <= area <= 650.0):
+                    continue
+                rw, rh = cv2.minAreaRect(cnt)[1]
+                max_s, min_s = max(rw, rh), max(min(rw, rh), 1.0)
+                aspect = max_s / min_s
+                if aspect > 2.8 or max_s > 42.0:
+                    continue
+                extent = area / max(rw * rh, 1.0)
+                if extent < 0.50:
+                    continue
+                hull_a = max(cv2.contourArea(cv2.convexHull(cnt)), 1.0)
+                if (area / hull_a) < 0.72:
+                    continue
+                peri = cv2.arcLength(cnt, True)
+                if peri <= 0.0:
+                    continue
+                circ = 4.0 * np.pi * area / (peri * peri)
+                v_cnt = len(cv2.approxPolyDP(cnt, 0.035 * peri, True))
+                # 순수 원형/둥근 반사광 배제, 4꼭짓점 마름모·사각형 우선 선택
+                if v_cnt >= 7 and circ >= 0.80:
+                    continue
+                m = cv2.moments(cnt)
+                if m["m00"] <= 0:
+                    continue
+                cx, cy = m["m10"] / m["m00"], m["m01"] / m["m00"]
+                x_mm = (cx / self.warp_size) * self.size_mm - (self.size_mm / 2.0)
+                y_mm = (self.size_mm / 2.0) - (cy / self.warp_size) * self.size_mm
+                poly_bonus = 40.0 if v_cnt == 4 else (15.0 if v_cnt == 5 else 0.0)
+                sc = poly_bonus + (120.0 - float(np.hypot(x_mm, y_mm))) + 0.15 * area + 20.0 * extent
+                if sc > best_p_score:
+                    best_p_score = sc
+                    best_pole_xy = (float(x_mm), float(y_mm))
+                    best_pole_px = (float(cx), float(cy))
+                    best_pole_cnt = cnt
+
+            if best_pole_xy is not None:
+                self._latest_pole_visual = True
+            else:
+                self._latest_pole_visual = False
+                d_pole = self._detect_goalstick_from_depth()
+                if d_pole is not None:
+                    best_pole_xy, best_pole_px = d_pole
 
             if best_pole_xy is not None:
                 self.goal_pole_xy_mm = (
@@ -897,8 +1066,21 @@ class VisionTerrainMixin:
                 self._latest_pole_px = None
 
             pole_cut = np.zeros((self.warp_size, self.warp_size), dtype=np.uint8)
+            if best_pole_cnt is not None:
+                cv2.drawContours(pole_cut, [best_pole_cnt], -1, 255, -1)
+                touch_roi = cv2.dilate(pole_cut, np.ones((7, 7), np.uint8), iterations=1)
+                cap_cnts, _ = cv2.findContours(white_cand_prelim, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+                for wc in cap_cnts:
+                    if cv2.contourArea(wc) > 320.0:
+                        continue
+                    wc_mask = np.zeros_like(pole_cut)
+                    cv2.drawContours(wc_mask, [wc], -1, 255, -1)
+                    if np.any(cv2.bitwise_and(wc_mask, touch_roi)):
+                        pole_cut = cv2.bitwise_or(pole_cut, wc_mask)
+                pole_cut = cv2.dilate(pole_cut, np.ones((5, 5), np.uint8), iterations=1)
             if self._latest_pole_px is not None:
                 cv2.circle(pole_cut, (int(round(self._latest_pole_px[0])), int(round(self._latest_pole_px[1]))), 13, 255, -1)
+            self._latest_pole_mask = pole_cut.copy() if np.any(pole_cut) else None
 
             red_lo = cv2.inRange(hsv, np.array([0, 65, 50]), np.array([8, 255, 255]))
             red_hi = cv2.inRange(hsv, np.array([165, 60, 50]), np.array([179, 255, 255]))
@@ -912,13 +1094,24 @@ class VisionTerrainMixin:
                 cv2.fillPoly(g1_cut, [np.round(gates_boxes[1]).astype(np.int32)], 255)
                 g1_cut = cv2.dilate(g1_cut, k_gate, iterations=1)
 
-            orange_mask = cv2.bitwise_and(
-                cv2.inRange(hsv, np.array([8, 65, 70]), np.array([36, 255, 255])),
+            pink_hsv = cv2.inRange(hsv, np.array([138, 35, 85]), np.array([164, 255, 255]))
+            pink_lab = cv2.inRange(lab, np.array([90, 144, 80]), np.array([238, 205, 130]))
+            pink_mask = cv2.bitwise_and(
+                pink_hsv | pink_lab,
                 cv2.bitwise_not(grass_mask | pole_cut | g1_cut),
             )
-            orange_mask[:border, :] = orange_mask[-border:, :] = orange_mask[:, :border] = orange_mask[:, -border:] = 0
-            orange_mask = cv2.morphologyEx(cv2.dilate(orange_mask, k_small, iterations=1), cv2.MORPH_CLOSE, k_gate, iterations=2)
-            _smooth_and_store(2, _pick_best_gate_contour(orange_mask, 20.0, min_aspect=1.55))
+            pink_mask[:border, :] = pink_mask[-border:, :] = pink_mask[:, :border] = pink_mask[:, -border:] = 0
+            pink_mask = cv2.morphologyEx(cv2.dilate(pink_mask, k_small, iterations=1), cv2.MORPH_CLOSE, k_gate, iterations=2)
+            g2_res = _pick_best_gate_contour(pink_mask, 20.0, min_aspect=1.55)
+            if g2_res is None:
+                orange_mask = cv2.bitwise_and(
+                    cv2.inRange(hsv, np.array([8, 65, 70]), np.array([36, 255, 255])),
+                    cv2.bitwise_not(grass_mask | pole_cut | g1_cut),
+                )
+                orange_mask[:border, :] = orange_mask[-border:, :] = orange_mask[:, :border] = orange_mask[:, -border:] = 0
+                orange_mask = cv2.morphologyEx(cv2.dilate(orange_mask, k_small, iterations=1), cv2.MORPH_CLOSE, k_gate, iterations=2)
+                g2_res = _pick_best_gate_contour(orange_mask, 20.0, min_aspect=1.55)
+            _smooth_and_store(2, g2_res)
 
             blue_mask = cv2.bitwise_and(
                 cv2.inRange(hsv, np.array([88, 45, 55]), np.array([136, 255, 255])),
@@ -932,6 +1125,31 @@ class VisionTerrainMixin:
             for box_pts in gates_boxes.values():
                 if box_pts is not None:
                     cv2.fillPoly(gate_exclude, [np.round(box_pts).astype(np.int32)], 255)
+            # 게이트 표면에 맞닿은 흰색 조명 반사 띠(예: 핑크 게이트 상단)도 공 후보에서 제외
+            glare_mask = np.zeros_like(gate_exclude)
+            if 2 in gates_boxes and gates_boxes[2] is not None:
+                g2_roi = np.zeros_like(gate_exclude)
+                cv2.fillPoly(g2_roi, [np.round(gates_boxes[2]).astype(np.int32)], 255)
+                g2_touch = cv2.dilate(g2_roi, np.ones((9, 9), np.uint8), iterations=1)
+                g_wcnts, _ = cv2.findContours(white_cand_prelim, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+                for wc in g_wcnts:
+                    wc_area = cv2.contourArea(wc)
+                    if wc_area < 8.0 or wc_area > 1200.0:
+                        continue
+                    wc_mask = np.zeros_like(gate_exclude)
+                    cv2.drawContours(wc_mask, [wc], -1, 255, -1)
+                    if not np.any(cv2.bitwise_and(wc_mask, g2_touch)):
+                        continue
+                    rw, rh = cv2.minAreaRect(wc)[1]
+                    aspect = max(rw, rh) / max(min(rw, rh), 1.0)
+                    peri_w = max(cv2.arcLength(wc, True), 1e-6)
+                    circ_w = 4.0 * np.pi * wc_area / (peri_w * peri_w)
+                    # 원형 공은 보존하고 길쭉하거나 큰 조명 반사 띠만 제외
+                    if aspect >= 1.7 or wc_area >= 220.0 or circ_w < 0.55:
+                        glare_mask = cv2.bitwise_or(glare_mask, wc_mask)
+            self._latest_gate_glare_mask = glare_mask.copy() if np.any(glare_mask) else None
+            if np.any(glare_mask):
+                gate_exclude = cv2.bitwise_or(gate_exclude, glare_mask)
             gate_exclude = cv2.dilate(gate_exclude, k_gate, iterations=1)
 
             self._latest_gates_px, self._latest_gates_boxes = gates_px, gates_boxes
@@ -962,6 +1180,27 @@ class VisionTerrainMixin:
         if gate_exclude is not None:
             white_mask = cv2.bitwise_and(white_mask, cv2.bitwise_not(gate_exclude))
 
+        pole_known = (not track_gates) and bool(
+            getattr(self, "gates_locked", False)
+            or getattr(self, "goal_pole_detected", False)
+            or getattr(self, "locked_pole_px", None) is not None
+        )
+        pole_xy = tuple(
+            getattr(self, "locked_pole_xy_mm", None) or getattr(self, "goal_pole_xy_mm", (0.0, 0.0))
+        )
+        if pole_known:
+            pole_cut_ball = np.zeros_like(white_mask)
+            if is_cam2_call:
+                p2_u, p2_v = self._cam2_pole_px_in_warp(pole_xy)
+                cv2.circle(pole_cut_ball, (int(round(p2_u)), int(round(p2_v))), 15, 255, -1)
+                cached_p2 = getattr(self, "_cam2_pole_px", None)
+                if cached_p2 is not None:
+                    cv2.circle(pole_cut_ball, (int(round(cached_p2[0])), int(round(cached_p2[1]))), 13, 255, -1)
+            elif gate_exclude is None:
+                p1_px = getattr(self, "locked_pole_px", None) or self._mm_to_warp_px(pole_xy[0], pole_xy[1])
+                cv2.circle(pole_cut_ball, (int(round(p1_px[0])), int(round(p1_px[1]))), 14, 255, -1)
+            white_mask = cv2.bitwise_and(white_mask, cv2.bitwise_not(pole_cut_ball))
+
         ball_xy, ball_px, ball_found, best_ball_score = self.ball_xy_mm, None, False, 0.0
         best_raw_conf, best_area = 0.0, 0.0
         ref_area_attr = "_ball_ref_area_c2" if is_cam2_call else "_ball_ref_area_c1"
@@ -969,6 +1208,9 @@ class VisionTerrainMixin:
         in_active_tracking = (not track_gates) and bool(getattr(self, "ever_ball_found", False))
         phase = str(getattr(self, "turn_phase", ""))
         prior_xy = getattr(self, "locked_ball_xy_mm", self.ball_xy_mm)
+        prior_far_from_pole = (
+            float(np.hypot(float(prior_xy[0]) - float(pole_xy[0]), float(prior_xy[1]) - float(pole_xy[1]))) >= 48.0
+        ) if pole_known else False
         min_conf = (0.36 if is_cam2_call else 0.44) if in_active_tracking else 0.25
 
         w_cnts, _ = cv2.findContours(white_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
@@ -988,6 +1230,34 @@ class VisionTerrainMixin:
             cx, cy = m["m10"] / m["m00"], m["m01"] / m["m00"]
             cand_x = float((cx / self.warp_size) * self.size_mm - (self.size_mm / 2.0))
             cand_y = float((self.size_mm / 2.0) - (cy / self.warp_size) * self.size_mm)
+
+            if pole_known:
+                if is_cam2_call:
+                    H_mat = getattr(self, "H_cam2_to_mm", None)
+                    if H_mat is not None:
+                        try:
+                            mapped = cv2.perspectiveTransform(
+                                np.array([[[float(cx), float(cy)]]], dtype=np.float32), H_mat
+                            )[0][0]
+                            ax, ay = float(mapped[0]), float(mapped[1])
+                        except Exception:
+                            ox, oy = getattr(self, "_cam2_offset_mm", (0.0, 0.0))
+                            ax, ay = cand_x + float(ox), cand_y + float(oy)
+                    else:
+                        ox, oy = getattr(self, "_cam2_offset_mm", (0.0, 0.0))
+                        ax, ay = cand_x + float(ox), cand_y + float(oy)
+                else:
+                    if getattr(self, "ball_calib_done", False) and hasattr(self, "apply_ball_calibration_mm"):
+                        ax, ay = self.apply_ball_calibration_mm((cand_x, cand_y))
+                    else:
+                        ax, ay = cand_x, cand_y
+                pole_dist = float(np.hypot(ax - float(pole_xy[0]), ay - float(pole_xy[1])))
+                if pole_dist < (16.0 if is_cam2_call else 12.0):
+                    continue
+                if prior_far_from_pole and phase in ("AIMING", "ROBOT_APPROACH") and pole_dist <= 40.0:
+                    if is_cam2_call:
+                        self._cam2_pole_px = (float(cx), float(cy))
+                    continue
 
             circ_score = float(np.clip((circ - 0.28) / 0.57, 0.0, 1.0))
             if ref_area >= 12.0:
@@ -1041,7 +1311,153 @@ class VisionTerrainMixin:
             if ball_found and getattr(self, "ball_calib_done", False) and hasattr(self, "apply_ball_calibration_mm"):
                 ball_xy = self.apply_ball_calibration_mm(ball_xy)
 
+        if getattr(self, "game_mode", "PRACTICE") == "AI_VS_HUMAN":
+            self._detect_orange_ball_in_warped(
+                hsv=hsv,
+                lab=lab,
+                grass_mask=grass_mask,
+                gate_exclude=gate_exclude,
+                pole_known=pole_known,
+                pole_xy=pole_xy,
+                white_ball_px=ball_px if ball_found else None,
+                is_cam2_call=is_cam2_call,
+                track_gates=track_gates,
+            )
+        else:
+            if is_cam2_call:
+                self._latest_c2_orange_found = False
+                self._latest_c2_orange_px = None
+            else:
+                self._latest_c1_orange_found = False
+                self._latest_c1_orange_px = None
+
         return ball_xy, ball_found, ball_px, gates_pose_mm, gates_px, gates_boxes, pole_px
+
+    def _detect_orange_ball_in_warped(
+        self,
+        hsv: np.ndarray,
+        lab: np.ndarray,
+        grass_mask: np.ndarray,
+        gate_exclude,
+        pole_known: bool,
+        pole_xy,
+        white_ball_px,
+        is_cam2_call: bool,
+        track_gates: bool,
+    ):
+        """AI 대결 모드용 주황공(AI) 검출 (2번 게이트·골스틱·흰공 제외)"""
+        k_small = np.ones((3, 3), np.uint8)
+        border = 6
+        orange_hsv = cv2.inRange(hsv, np.array([3, 95, 85]), np.array([22, 255, 255]))
+        orange_lab = cv2.inRange(lab, np.array([65, 138, 135]), np.array([245, 210, 220]))
+        orange_mask = cv2.bitwise_and(orange_hsv & orange_lab, cv2.bitwise_not(grass_mask))
+        orange_mask = cv2.morphologyEx(cv2.morphologyEx(orange_mask, cv2.MORPH_OPEN, k_small), cv2.MORPH_CLOSE, k_small)
+        orange_mask[:border, :] = orange_mask[-border:, :] = orange_mask[:, :border] = orange_mask[:, -border:] = 0
+        if gate_exclude is not None:
+            orange_mask = cv2.bitwise_and(orange_mask, cv2.bitwise_not(gate_exclude))
+        if white_ball_px is not None:
+            cv2.circle(orange_mask, (int(round(white_ball_px[0])), int(round(white_ball_px[1]))), 10, 0, -1)
+
+        if pole_known:
+            pole_cut_ball = np.zeros_like(orange_mask)
+            if is_cam2_call:
+                p2_u, p2_v = self._cam2_pole_px_in_warp(pole_xy)
+                cv2.circle(pole_cut_ball, (int(round(p2_u)), int(round(p2_v))), 15, 255, -1)
+            elif gate_exclude is None:
+                p1_px = getattr(self, "locked_pole_px", None) or self._mm_to_warp_px(pole_xy[0], pole_xy[1])
+                cv2.circle(pole_cut_ball, (int(round(p1_px[0])), int(round(p1_px[1]))), 14, 255, -1)
+            orange_mask = cv2.bitwise_and(orange_mask, cv2.bitwise_not(pole_cut_ball))
+
+        prior_xy = getattr(self, "ai_locked_ball_xy_mm", getattr(self, "ai_ball_xy_mm", (120.0, -120.0)))
+        in_active_tracking = (not track_gates) and bool(getattr(self, "ai_ever_ball_found", False))
+        phase = str(getattr(self, "turn_phase", ""))
+        min_conf = (0.34 if is_cam2_call else 0.42) if in_active_tracking else 0.25
+
+        best_xy, best_px, best_found, best_score, best_conf = prior_xy, None, False, 0.0, 0.0
+        cnts, _ = cv2.findContours(orange_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        for cnt in cnts:
+            area = cv2.contourArea(cnt)
+            if area < 4.0 or area > 420.0:
+                continue
+            peri = cv2.arcLength(cnt, True)
+            if peri <= 0:
+                continue
+            circ = 4.0 * np.pi * area / (peri * peri)
+            if circ < (0.28 if is_cam2_call else 0.34):
+                continue
+            rw, rh = cv2.minAreaRect(cnt)[1]
+            aspect = max(rw, rh) / max(min(rw, rh), 1.0)
+            if aspect > 1.55:
+                continue
+            m = cv2.moments(cnt)
+            if m["m00"] <= 0:
+                continue
+            cx, cy = m["m10"] / m["m00"], m["m01"] / m["m00"]
+            cand_x = float((cx / self.warp_size) * self.size_mm - (self.size_mm / 2.0))
+            cand_y = float((self.size_mm / 2.0) - (cy / self.warp_size) * self.size_mm)
+
+            if pole_known:
+                if is_cam2_call:
+                    H_mat = getattr(self, "H_cam2_to_mm", None)
+                    if H_mat is not None:
+                        try:
+                            mapped = cv2.perspectiveTransform(
+                                np.array([[[float(cx), float(cy)]]], dtype=np.float32), H_mat
+                            )[0][0]
+                            ax, ay = float(mapped[0]), float(mapped[1])
+                        except Exception:
+                            ox, oy = getattr(self, "_cam2_offset_mm", (0.0, 0.0))
+                            ax, ay = cand_x + float(ox), cand_y + float(oy)
+                    else:
+                        ox, oy = getattr(self, "_cam2_offset_mm", (0.0, 0.0))
+                        ax, ay = cand_x + float(ox), cand_y + float(oy)
+                else:
+                    if getattr(self, "ball_calib_done", False) and hasattr(self, "apply_ball_calibration_mm"):
+                        ax, ay = self.apply_ball_calibration_mm((cand_x, cand_y))
+                    else:
+                        ax, ay = cand_x, cand_y
+                if float(np.hypot(ax - float(pole_xy[0]), ay - float(pole_xy[1]))) < (16.0 if is_cam2_call else 14.0):
+                    continue
+
+            circ_score = float(np.clip((circ - 0.28) / 0.57, 0.0, 1.0))
+            area_score = 1.0 if (18.0 <= area <= 260.0) else float(np.clip(area / 18.0 if area < 18.0 else 1.0 - (area - 260.0) / 180.0, 0.1, 1.0))
+            bx0, by0, bw, bh = cv2.boundingRect(cnt)
+            roi_s = float(np.mean(hsv[by0 : by0 + bh, bx0 : bx0 + bw, 1]))
+            color_score = float(np.clip(roi_s / 180.0, 0.1, 1.0))
+            raw_conf = 0.50 * circ_score + 0.30 * area_score + 0.20 * color_score
+
+            cand_conf = raw_conf
+            if in_active_tracking and phase in ("AIMING", "ROBOT_APPROACH"):
+                dist_mm = float(np.hypot(cand_x - float(prior_xy[0]), cand_y - float(prior_xy[1])))
+                if dist_mm <= 25.0:
+                    cand_conf = min(1.0, raw_conf + 0.08 * (1.0 - dist_mm / 25.0))
+                elif raw_conf < 0.65:
+                    continue
+                else:
+                    cand_conf = raw_conf * 0.80
+
+            if cand_conf < min_conf:
+                continue
+            score = cand_conf * (0.7 + 0.3 * min(area / 60.0, 2.0))
+            if score > best_score:
+                best_score = score
+                best_conf = raw_conf
+                best_xy = (cand_x, cand_y)
+                best_px = (float(cx), float(cy))
+                best_found = True
+
+        if is_cam2_call:
+            self._latest_c2_orange_xy = best_xy
+            self._latest_c2_orange_found = best_found
+            self._latest_c2_orange_px = best_px
+            self._last_ai_ball_conf_c2 = float(best_conf) if best_found else 0.0
+        else:
+            if best_found and getattr(self, "ball_calib_done", False) and hasattr(self, "apply_ball_calibration_mm"):
+                best_xy = self.apply_ball_calibration_mm(best_xy)
+            self._latest_c1_orange_xy = best_xy
+            self._latest_c1_orange_found = best_found
+            self._latest_c1_orange_px = best_px
+            self._last_ai_ball_conf_c1 = float(best_conf) if best_found else 0.0
 
     def _save_locked_gates_to_disk(self):
         try:
@@ -1069,7 +1485,19 @@ class VisionTerrainMixin:
                 self.locked_gates_pose_mm = dict(gates)
                 self.goal_pole_xy_mm = pole
                 self.locked_pole_xy_mm = pole
+                self.locked_pole_px = self._mm_to_warp_px(pole[0], pole[1])
                 self.goal_pole_detected = True
+                self._cam2_pole_px = None
+                self._cam2_gates_dirty = True
+                excl = np.zeros((self.warp_size, self.warp_size), dtype=np.uint8)
+                cv2.circle(
+                    excl,
+                    (int(round(self.locked_pole_px[0])), int(round(self.locked_pole_px[1]))),
+                    13,
+                    255,
+                    -1,
+                )
+                self._locked_gate_exclude = cv2.dilate(excl, np.ones((5, 5), np.uint8), iterations=1)
                 return True
         except Exception:
             pass
@@ -1080,21 +1508,114 @@ class VisionTerrainMixin:
         self.locked_gates_px = dict(self._latest_gates_px)
         self.locked_gates_boxes = {k: v.copy() for k, v in self._latest_gates_boxes.items() if v is not None}
 
-        d_pole = self._detect_goalstick_from_depth()
-        if d_pole is not None:
-            self.locked_pole_xy_mm, self.locked_pole_px = d_pole
-        elif self.goal_pole_detected and self._latest_pole_px is not None:
+        if getattr(self, "_latest_pole_visual", False) and self.goal_pole_detected and self._latest_pole_px is not None:
             self.locked_pole_xy_mm, self.locked_pole_px = self.goal_pole_xy_mm, self._latest_pole_px
         else:
-            self.locked_pole_xy_mm, self.locked_pole_px = (0.0, 0.0), (self.warp_size / 2.0, self.warp_size / 2.0)
+            d_pole = self._detect_goalstick_from_depth()
+            if d_pole is not None:
+                self.locked_pole_xy_mm, self.locked_pole_px = d_pole
+            elif self.goal_pole_detected and self._latest_pole_px is not None:
+                self.locked_pole_xy_mm, self.locked_pole_px = self.goal_pole_xy_mm, self._latest_pole_px
+            else:
+                self.locked_pole_xy_mm, self.locked_pole_px = (0.0, 0.0), (self.warp_size / 2.0, self.warp_size / 2.0)
 
+        self._cam2_pole_px = None
+        self._cam1_gates_dirty = True
+        self._cam2_gates_dirty = True
         excl = np.zeros((self.warp_size, self.warp_size), dtype=np.uint8)
         for box_pts in self.locked_gates_boxes.values():
             cv2.fillPoly(excl, [np.round(box_pts).astype(np.int32)], 255)
+        latest_pole_mask = getattr(self, "_latest_pole_mask", None)
+        if latest_pole_mask is not None and latest_pole_mask.shape == excl.shape:
+            excl = cv2.bitwise_or(excl, latest_pole_mask)
+        latest_glare_mask = getattr(self, "_latest_gate_glare_mask", None)
+        if latest_glare_mask is not None and latest_glare_mask.shape == excl.shape:
+            excl = cv2.bitwise_or(excl, latest_glare_mask)
         if self.locked_pole_px is not None:
-            cv2.circle(excl, (int(round(self.locked_pole_px[0])), int(round(self.locked_pole_px[1]))), 9, 255, -1)
+            cv2.circle(excl, (int(round(self.locked_pole_px[0])), int(round(self.locked_pole_px[1]))), 13, 255, -1)
         self._locked_gate_exclude = cv2.dilate(excl, np.ones((5, 5), np.uint8), iterations=1)
         self._save_locked_gates_to_disk()
+
+    def _update_depth_roi_warp(self, depth_arr, dst_points=None) -> bool:
+        """Setup/Play 공통 진입점: 4점 ROI 내부 유효 Depth만 INTER_NEAREST로 워프하고 외부 영향을 차단합니다."""
+        self._last_depth_roi_ok = False
+        try:
+            if depth_arr is None:
+                raise ValueError("리얼센스 Depth 수신 대기 중입니다.")
+            raw_pts = getattr(self, "depth_pts", [])
+            if len(raw_pts) != 4:
+                raise ValueError(f"Depth 화면에서 경기장 네 모서리를 지정하세요 ({len(raw_pts)}/4).")
+            dh_arr, dw_arr = np.asarray(depth_arr).shape[:2]
+            pts_arr = np.asarray(raw_pts, dtype=np.float32).copy()
+            pts_arr[:, 0] = np.clip(pts_arr[:, 0], 0.0, float(max(dw_arr - 1, 1)))
+            pts_arr[:, 1] = np.clip(pts_arr[:, 1], 0.0, float(max(dh_arr - 1, 1)))
+            cfg_d = self.DEPTH_COURT_CFG
+            warped, valid, source_roi, ratio = warp_depth_roi(
+                depth_arr,
+                pts_arr,
+                self.warp_size,
+                valid_min_mm=float(cfg_d["valid_min_mm"]),
+                valid_max_mm=float(cfg_d["valid_max_mm"]),
+                erode_px=int(cfg_d.get("depth_roi_erode_px", 2)),
+                min_valid_ratio=float(cfg_d.get("min_valid_pixel_ratio", 0.30)),
+                dst_points=dst_points,
+            )
+            signature = json.dumps(
+                {
+                    "version": 1,
+                    "points": np.round(np.asarray(pts_arr, dtype=float), 6).tolist(),
+                    "depth_shape": [int(dh_arr), int(dw_arr)],
+                    "warp_size": int(self.warp_size),
+                    "erode_px": int(cfg_d.get("depth_roi_erode_px", 2)),
+                    "depth_range": [float(cfg_d["valid_min_mm"]), float(cfg_d["valid_max_mm"])],
+                    "topic": str(getattr(getattr(self, "cam", None), "_active_depth_topic", "") or ""),
+                },
+                sort_keys=True,
+            )
+            if signature != getattr(self, "_depth_roi_signature", None):
+                self._depth_roi_signature = signature
+                self.floor_mm = None
+                self._floor_valid_mask = None
+                floor_meta = self.floor_path + ".roi.npz"
+                if os.path.exists(floor_meta):
+                    try:
+                        with np.load(floor_meta, allow_pickle=False) as stored:
+                            floor = np.asarray(stored["floor_mm"], dtype=np.float32)
+                            floor_valid = np.asarray(stored["valid"], dtype=bool)
+                            if (
+                                str(stored["signature"].item()) == signature
+                                and floor.shape == warped.shape
+                                and floor_valid.shape == warped.shape
+                                and np.any(floor_valid)
+                                and np.isfinite(floor[floor_valid]).all()
+                            ):
+                                self.floor_mm = floor.copy()
+                                self._floor_valid_mask = floor_valid.copy()
+                    except (OSError, ValueError, KeyError) as exc:
+                        print(f"[Depth ROI] 저장 영점 메타데이터를 사용하지 않습니다: {exc}", flush=True)
+                self.terrain_ready = False
+                self._terrain_mesh = None
+                self._play_scene_built = False
+                self._roi_requires_rescan = True
+                self._depth_terrain_dirty = True
+                if self.floor_mm is None:
+                    print("[Depth ROI] ROI/해상도/토픽 변경: 기존 영점 미사용. 필요 시 빈 바닥 영점을 다시 저장하세요.", flush=True)
+            self.latest_warped_depth = warped
+            self.latest_warped_depth_valid_mask = valid
+            self._depth_roi_source_mask = source_roi
+            self._last_depth_roi_ok = True
+            self._depth_roi_status = f"ROI 내부 유효 Depth {ratio:.1%}"
+            return True
+        except (ValueError, TypeError, cv2.error) as exc:
+            self.latest_warped_depth = None
+            self.latest_warped_depth_valid_mask = None
+            self.height_grid_valid_mask = None
+            self._depth_roi_source_mask = None
+            self._depth_roi_status = str(exc)
+            self._roi_requires_rescan = True
+            self._depth_terrain_dirty = True
+            self.terrain_ready = False
+            return False
 
     def _get_effective_depth_corners(self, bgr_shape=None, depth_shape=None):
         """절대 CAM1(self.pts)로 폴백하지 않고 검증 완료된 self.depth_pts만 반환"""
@@ -1171,18 +1692,30 @@ class VisionTerrainMixin:
         return cv2.GaussianBlur(out, (5, 5), 0)
 
     def save_floor_zero(self):
-        if self.latest_warped_depth is None:
+        raw = getattr(getattr(self, "cam", None), "latest_depth", None)
+        if raw is not None:
+            self._update_depth_roi_warp(raw)
+        valid = getattr(self, "latest_warped_depth_valid_mask", None)
+        if self.latest_warped_depth is None or valid is None or not np.any(valid):
             if hasattr(self, "lbl_setup_status"):
-                self.lbl_setup_status.setText("뎁스 경계가 먼저 잡혀야 합니다!")
-            return
-        med = float(np.median(self.latest_warped_depth))
-        cleaned = np.where(np.abs(self.latest_warped_depth - med) < 25.0, self.latest_warped_depth, med)
-        self.floor_mm = cv2.GaussianBlur(cleaned, (15, 15), 0)
+                self.lbl_setup_status.setText("ROI 내부의 유효 Depth가 먼저 필요합니다!")
+            return False
+        self.floor_mm = masked_gaussian(self.latest_warped_depth, valid, 15)
+        self._floor_valid_mask = valid.copy()
         np.save(self.floor_path, self.floor_mm)
+        np.savez_compressed(
+            self.floor_path + ".roi.npz",
+            floor_mm=self.floor_mm,
+            valid=valid,
+            signature=np.array(self._depth_roi_signature),
+        )
         if hasattr(self, "lbl_setup_status"):
-            self.lbl_setup_status.setText("빈 바닥 영점 저장 완료!")
+            self.lbl_setup_status.setText("ROI 내부 빈 바닥 영점 저장 완료!")
+        return True
 
     def _load_saved_terrain_ply(self) -> bool:
+        if getattr(self, "_roi_requires_rescan", False):
+            return False
         if not os.path.exists(self.terrain_ply_path):
             return False
         try:
@@ -1201,22 +1734,40 @@ class VisionTerrainMixin:
         self._run_terrain_extraction(show_in_setup=True)
 
     def _run_terrain_extraction(self, show_in_setup: bool = True):
+        if self.latest_warped_depth is None and getattr(self, "_roi_requires_rescan", False):
+            self.terrain_ready = False
+            if hasattr(self, "lbl_setup_status"):
+                self.lbl_setup_status.setText(getattr(self, "_depth_roi_status", "ROI를 다시 지정하세요."))
+            return False
         if self.latest_warped_depth is None:
             if not show_in_setup and self._load_saved_terrain_ply():
                 return
             Z = np.zeros((self.grid_res, self.grid_res), dtype=np.float32)
         else:
             d_w = np.asarray(self.latest_warped_depth, dtype=np.float32)
-            if getattr(self, "floor_mm", None) is not None and self.floor_mm.shape == d_w.shape:
-                base_ref = self.floor_mm
-            else:
-                grass_ref_mm = float(np.percentile(d_w, 72.0))
-                base_ref = np.full_like(d_w, grass_ref_mm)
-
-            h_mm = np.clip(base_ref - d_w, 0.0, 45.0).astype(np.float32)
-            h_mm[h_mm < 1.8] = 0.0
-            blurred = cv2.GaussianBlur(cv2.medianBlur(h_mm, 5), (13, 13), 0)
+            valid = getattr(self, "latest_warped_depth_valid_mask", None)
+            if valid is None:
+                valid = (
+                    np.isfinite(d_w)
+                    & (d_w >= self.DEPTH_COURT_CFG["valid_min_mm"])
+                    & (d_w <= self.DEPTH_COURT_CFG["valid_max_mm"])
+                )
+            try:
+                blurred, measured = compute_roi_height(
+                    d_w,
+                    valid,
+                    getattr(self, "floor_mm", None),
+                    getattr(self, "_floor_valid_mask", None),
+                )
+            except ValueError as exc:
+                self.terrain_ready = False
+                self._depth_roi_status = str(exc)
+                if hasattr(self, "lbl_setup_status"):
+                    self.lbl_setup_status.setText(str(exc))
+                return False
             Z = cv2.resize(blurred, (self.grid_res, self.grid_res), interpolation=cv2.INTER_LINEAR)
+            coverage = cv2.resize(measured.astype(np.float32), (self.grid_res, self.grid_res), interpolation=cv2.INTER_AREA)
+            self.height_grid_valid_mask = coverage >= 0.999
 
         Z = self._flatten_props_in_height_grid(Z)
         self.height_grid = Z
@@ -1246,6 +1797,8 @@ class VisionTerrainMixin:
             self._terrain_mesh = pv.wrap(mesh_tm)
 
         self.terrain_ready = True
+        self._roi_requires_rescan = False
         self._play_scene_built = False
         if show_in_setup:
             self._render_setup_preview()
+        return True

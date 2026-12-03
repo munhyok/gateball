@@ -243,6 +243,10 @@ def create_sim_window(game_module: Any, base_window_cls: Optional[type] = None):
                 "stage": int(self.ai_target_stage),
             }
 
+        def _enter_phase_robot_approach(self) -> None:
+            # PC 시뮬레이션에는 실물 카메라/손 이동이 없으므로 위험 위치 대기를 건너뛰고 바로 조준으로 전환
+            self._enter_phase_aiming()
+
         def _enter_phase_aiming(self) -> None:
             self._sim_shot = None
             self._sim_aim_elapsed = 0.0

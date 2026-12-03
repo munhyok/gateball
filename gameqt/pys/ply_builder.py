@@ -5,7 +5,7 @@
 import os
 import numpy as np
 
-ASSET_SPEC_VERSION = "v4_turn_golf_ball_stripe"
+ASSET_SPEC_VERSION = "v5_turn_golf_balls_white_orange"
 SCENERY_SPEC_VERSION = "v1_goat_cloud_ply"
 BOSS_RIG_VERSION = "v6_mii_rough_allback_nanninggu_boxers_clean"
 PAPA64_RIG_VERSION = "v3_n64_mallet_front_fixed"
@@ -293,7 +293,13 @@ def _build_yellow_goal_pole_ply(out_path: str):
     _write_binary_ply(out_path, *mb.build())
 
 
-def _build_white_golf_ball_ply(out_path: str, radius: float = 4.0):
+def _build_golf_ball_ply(
+    out_path: str,
+    base_rgb=(250.0, 252.0, 255.0),
+    stripe_rgb=(225, 55, 50),
+    min_rgb_clip: float = 185.0,
+    radius: float = 4.0,
+):
     t = (1.0 + np.sqrt(5.0)) / 2.0
     verts = np.array([
         [-1, t, 0], [1, t, 0], [-1, -t, 0], [1, -t, 0],
@@ -345,9 +351,9 @@ def _build_white_golf_ball_ply(out_path: str, radius: float = 4.0):
 
     C = np.zeros((len(V), 4), dtype=np.uint8)
     C[:, 3] = 255
-    rgb = np.clip(np.array([250.0, 252.0, 255.0]) * (1.0 - 0.18 * prof)[:, None], 185, 255)
+    rgb = np.clip(np.array(base_rgb, dtype=np.float64) * (1.0 - 0.18 * prof)[:, None], min_rgb_clip, 255.0)
     stripe = np.abs(verts[:, 0]) < 0.11
-    rgb[stripe] = [225, 55, 50]
+    rgb[stripe] = stripe_rgb
     C[:, :3] = rgb.astype(np.uint8)
     _write_binary_ply(out_path, V, faces, N, C)
 
@@ -358,7 +364,20 @@ def build_court_plys(base_dir: str):
     _build_gate_42mm_ply(2, [255, 109, 0, 255], [230, 234, 240, 255], os.path.join(base_dir, "gate_2.ply"))
     _build_gate_42mm_ply(3, [29, 78, 216, 255], [238, 194, 78, 255], os.path.join(base_dir, "gate_3.ply"))
     _build_yellow_goal_pole_ply(os.path.join(base_dir, "goal_pole.ply"))
-    _build_white_golf_ball_ply(os.path.join(base_dir, "ball_white.ply"), radius=4.0)
+    _build_golf_ball_ply(
+        os.path.join(base_dir, "ball_white.ply"),
+        base_rgb=(250.0, 252.0, 255.0),
+        stripe_rgb=(225, 55, 50),
+        min_rgb_clip=185.0,
+        radius=4.0,
+    )
+    _build_golf_ball_ply(
+        os.path.join(base_dir, "ball_orange.ply"),
+        base_rgb=(255.0, 128.0, 22.0),
+        stripe_rgb=(255, 245, 215),
+        min_rgb_clip=45.0,
+        radius=4.0,
+    )
     with open(os.path.join(base_dir, ".asset_spec_version"), "w", encoding="utf-8") as fp:
         fp.write(ASSET_SPEC_VERSION)
 

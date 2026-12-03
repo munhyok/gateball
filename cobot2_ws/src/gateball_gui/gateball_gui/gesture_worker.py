@@ -26,8 +26,8 @@ DEADZONE_RADIUS = 0.050
 MAX_JOY_RADIUS = 0.18
 MIN_RZ_RATE = 4.0
 MAX_RZ_RATE = 24.0
-MAX_RZ_DEG = 45.0
-INTERNAL_MAX_DEG = 99999.0
+MAX_RZ_DEG = 150.0
+INTERNAL_MAX_DEG = MAX_RZ_DEG
 RZ_PUBLISH_HZ = 20.0
 RZ_MAX_FRAME_GAP_SEC = 0.25
 FIXED_ANCHOR_X = 0.26
@@ -183,7 +183,7 @@ class LeftJoystickController:
         self.pending_dt = 0.0
         rate = MIN_RZ_RATE + (MAX_RZ_RATE - MIN_RZ_RATE) * ratio
         new_angle = self.angle + direction * rate * step_dt
-        new_angle = round(max(-INTERNAL_MAX_DEG, min(INTERNAL_MAX_DEG, new_angle)), 4)
+        new_angle = round(max(-MAX_RZ_DEG, min(MAX_RZ_DEG, new_angle)), 4)
         if abs(new_angle - self.angle) < 1e-6:
             return None
         self.angle = new_angle
@@ -195,6 +195,7 @@ class GestureWorker(QThread):
 
     frame_ready = pyqtSignal(object, dict)
     rz_changed = pyqtSignal(float)
+    rz_changed_epoch = pyqtSignal(float, int)
     swing_triggered = pyqtSignal(float)
     error_occurred = pyqtSignal(str)
 
@@ -207,6 +208,8 @@ class GestureWorker(QThread):
         self._zero_requested = threading.Event()
         self._zero_silent_requested = threading.Event()
         self._recover_reset_requested = threading.Event()
+        self._state_lock = threading.Lock()
+        self._rz_epoch = 0
 
         self.left = LeftJoystickController()
         self.last_left_norm_xy: tuple[Optional[float], Optional[float]] = (None, None)
@@ -246,21 +249,31 @@ class GestureWorker(QThread):
         self.singularity_alert_text = txt
         self.singularity_alert_until = time.time() + 6.0
 
-    def clear_alerts_for_recover(self) -> None:
+    def clear_alerts_for_recover(self) -> int:
         """안전 홈 복귀(R) 시 Rz 각도와 경고 상태를 초기화합니다."""
+        with self._state_lock:
+            self._rz_epoch += 1
+            self.left.angle = 0.0
+            self.left._reset_timers(was_rz=False)
+            self.left.need_rz_stop_pub = False
+            self.left.mode = "HOLD"
+            epoch = self._rz_epoch
         self._recover_reset_requested.set()
         self.singularity_alert_text = ""
         self.singularity_alert_until = 0.0
         self.safety_warning_text = ""
         self.safety_warning_until = 0.0
+        return epoch
 
     def set_locked(self, locked: bool) -> None:
         """AI 턴 등 사람 제스처 입력을 차단할 때 True로 설정합니다."""
         if locked:
             self._locked_event.set()
-            stop_val = self.left.lock_and_stop("LOCKED_WAIT")
+            with self._state_lock:
+                stop_val = self.left.lock_and_stop("LOCKED_WAIT")
+                epoch = self._rz_epoch
             if stop_val is not None:
-                self.rz_changed.emit(float(stop_val))
+                self._emit_rz(float(stop_val), epoch)
         else:
             self._locked_event.clear()
 
@@ -274,11 +287,27 @@ class GestureWorker(QThread):
     def recalibrate(self) -> None:
         self._recal_requested.set()
 
-    def reset_rz_zero(self, emit_signal: bool = True) -> None:
+    def current_rz_epoch(self) -> int:
+        with self._state_lock:
+            return int(self._rz_epoch)
+
+    def _emit_rz(self, angle_deg: float, epoch: int) -> None:
+        self.rz_changed.emit(float(angle_deg))
+        self.rz_changed_epoch.emit(float(angle_deg), int(epoch))
+
+    def reset_rz_zero(self, emit_signal: bool = True) -> int:
+        with self._state_lock:
+            self._rz_epoch += 1
+            self.left.angle = 0.0
+            self.left._reset_timers(was_rz=False)
+            self.left.need_rz_stop_pub = False
+            self.left.mode = "HOLD"
+            epoch = self._rz_epoch
         if emit_signal:
             self._zero_requested.set()
         else:
             self._zero_silent_requested.set()
+        return epoch
 
     def stop(self) -> None:
         self._stop_event.set()
@@ -470,26 +499,30 @@ class GestureWorker(QThread):
             while not self._stop_event.is_set():
                 if self._recover_reset_requested.is_set():
                     self._recover_reset_requested.clear()
-                    self.left.angle = 0.0
-                    self.left._reset_timers(was_rz=False)
-                    self.left.need_rz_stop_pub = False
-                    self.left.mode = "HOLD"
+                    with self._state_lock:
+                        self.left.angle = 0.0
+                        self.left._reset_timers(was_rz=False)
+                        self.left.need_rz_stop_pub = False
+                        self.left.mode = "HOLD"
 
                 if self._recal_requested.is_set():
                     self._recal_requested.clear()
                     hx, hy = self.last_left_norm_xy
-                    self.left.recenter(hx, hy)
+                    with self._state_lock:
+                        self.left.recenter(hx, hy)
 
                 if self._zero_requested.is_set() or self._zero_silent_requested.is_set():
                     emit_zero = self._zero_requested.is_set()
                     self._zero_requested.clear()
                     self._zero_silent_requested.clear()
-                    self.left.angle = 0.0
-                    self.left._reset_timers(was_rz=False)
-                    self.left.need_rz_stop_pub = False
-                    self.left.mode = "HOLD"
+                    with self._state_lock:
+                        self.left.angle = 0.0
+                        self.left._reset_timers(was_rz=False)
+                        self.left.need_rz_stop_pub = False
+                        self.left.mode = "HOLD"
+                        epoch = self._rz_epoch
                     if emit_zero:
-                        self.rz_changed.emit(0.0)
+                        self._emit_rz(0.0, epoch)
 
                 now = time.time()
                 locked = self._locked_event.is_set()
@@ -499,9 +532,11 @@ class GestureWorker(QThread):
                 ret, frame = cap.read() if cap.isOpened() else (False, None)
                 if not ret or frame is None:
                     fail_streak += 1
-                    rz_stop = self.left.update(None, None, "NONE", time.monotonic())
+                    with self._state_lock:
+                        rz_stop = self.left.update(None, None, "NONE", time.monotonic())
+                        epoch = self._rz_epoch
                     if rz_stop is not None and not locked:
-                        self.rz_changed.emit(float(rz_stop))
+                        self._emit_rz(float(rz_stop), epoch)
                     self._emit_view(None, False, False, 0.0, None, in_robot_wait, "NONE")
                     if fail_streak >= 20:
                         fail_streak = 0
@@ -612,17 +647,23 @@ class GestureWorker(QThread):
                     self.open_streak = 0
 
                 if in_robot_wait:
-                    rz_stop = self.left.lock_and_stop("LOCKED_WAIT")
+                    with self._state_lock:
+                        rz_stop = self.left.lock_and_stop("LOCKED_WAIT")
+                        epoch = self._rz_epoch
                     if rz_stop is not None and not locked:
-                        self.rz_changed.emit(float(rz_stop))
+                        self._emit_rz(float(rz_stop), epoch)
                 elif self.right_closed:
-                    rz_stop = self.left.lock_and_stop("LOCKED_FIST")
+                    with self._state_lock:
+                        rz_stop = self.left.lock_and_stop("LOCKED_FIST")
+                        epoch = self._rz_epoch
                     if rz_stop is not None:
-                        self.rz_changed.emit(float(rz_stop))
+                        self._emit_rz(float(rz_stop), epoch)
                 else:
-                    rz_target = self.left.update(left_x, left_y, left_gesture, time.monotonic())
+                    with self._state_lock:
+                        rz_target = self.left.update(left_x, left_y, left_gesture, time.monotonic())
+                        epoch = self._rz_epoch
                     if rz_target is not None:
-                        self.rz_changed.emit(float(rz_target))
+                        self._emit_rz(float(rz_target), epoch)
 
                 self._draw_left_guides(frame, left_xy, has_singularity)
                 self._emit_view(frame, right_detected, left_detected, hold_view, preview_view, in_robot_wait, left_gesture)

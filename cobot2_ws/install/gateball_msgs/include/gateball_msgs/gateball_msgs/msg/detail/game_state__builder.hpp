@@ -24,16 +24,32 @@ namespace msg
 namespace builder
 {
 
+class Init_GameState_difficulty
+{
+public:
+  explicit Init_GameState_difficulty(::gateball_msgs::msg::GameState & msg)
+  : msg_(msg)
+  {}
+  ::gateball_msgs::msg::GameState difficulty(::gateball_msgs::msg::GameState::_difficulty_type arg)
+  {
+    msg_.difficulty = std::move(arg);
+    return std::move(msg_);
+  }
+
+private:
+  ::gateball_msgs::msg::GameState msg_;
+};
+
 class Init_GameState_white_gate_progress
 {
 public:
   explicit Init_GameState_white_gate_progress(::gateball_msgs::msg::GameState & msg)
   : msg_(msg)
   {}
-  ::gateball_msgs::msg::GameState white_gate_progress(::gateball_msgs::msg::GameState::_white_gate_progress_type arg)
+  Init_GameState_difficulty white_gate_progress(::gateball_msgs::msg::GameState::_white_gate_progress_type arg)
   {
     msg_.white_gate_progress = std::move(arg);
-    return std::move(msg_);
+    return Init_GameState_difficulty(msg_);
   }
 
 private:

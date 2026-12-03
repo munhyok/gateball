@@ -120,11 +120,7 @@ class SetupWizardMixin:
             if len(getattr(self, "depth_pts", [])) == 4
             else self._load_pts_npy(self.depth_corners_path)
         )
-        if self.floor_mm is None and os.path.exists(self.floor_path):
-            try:
-                self.floor_mm = np.load(self.floor_path)
-            except Exception:
-                pass
+        # 바닥 영점은 _update_depth_roi_warp()가 ROI 메타데이터(.roi.npz) 일치 시에만 복원합니다.
 
     def _clear_detected_gates_cache(self):
         self.gates_pose_mm = {}
@@ -318,10 +314,16 @@ class SetupWizardMixin:
             self._style_confirm_button(False, "자동 인식 중")
 
         elif step_name == "depth_corners":
+            skip_init = bool(getattr(self, "_skip_initial_depth_roi", False))
+            self._skip_initial_depth_roi = False
             self.calib_mode = "depth"
             self.depth_pts = []
             self.depth_pts_confirmed = False
-            self._depth_manual_override = False
+            self._depth_manual_override = bool(self.DEPTH_COURT_CFG.get("depth_manual_roi", True))
+            self._pending_default_depth_roi = False
+            self._last_depth_roi_ok = False
+            self.latest_warped_depth_valid_mask = None
+            self._depth_roi_source_mask = None
             self._depth_smooth_pts = None
             self._last_depth_fail_quad = None
             self._selected_corner_idx = 0
@@ -339,6 +341,26 @@ class SetupWizardMixin:
                 praise_mode=False,
             )
             self._style_confirm_button(False, "검증 대기 중")
+            if self._depth_manual_override:
+                self.btn_wizard_retry.setText("ROI 다시 지정")
+                if not skip_init:
+                    self._init_default_or_saved_depth_roi()
+                if len(self.depth_pts) == 4:
+                    self._depth_terrain_dirty = True
+                    self._set_papa_stage_animated("papa3")
+                    self._set_papa_dialog(
+                        "STEP 2 · 초기 Depth ROI 확인 및 조정",
+                        "기본(또는 저장된) ROI 4점이 먼저 적용되었습니다. 모서리를 드래그·방향키로 맞추고 [지형 확정! →]를 누르세요. (0점부터 다시: [ROI 다시 지정] / 우클릭)",
+                        praise_mode=True,
+                    )
+                    self._style_confirm_button(True, "지형 확정! →")
+                else:
+                    self._set_papa_dialog(
+                        "STEP 2 · Depth 관심 영역(ROI) 직접 지정",
+                        "Depth 화면에서 경기장 좌상→우상→우하→좌하 모서리를 클릭하세요. 네 점 내부만 높이를 계산합니다.",
+                        praise_mode=False,
+                    )
+                    self._style_confirm_button(False, "ROI 0/4점")
 
         elif step_name == "terrain_verify":
             self.calib_mode = "depth"
@@ -422,6 +444,9 @@ class SetupWizardMixin:
             self.ball_calib_idx = 0
             self.ball_calib_samples = []
             self.ball_calib_done = False
+            self._cam1_gates_dirty = True
+            self._cam2_gates_dirty = True
+            self._last_cam2_ball_raw_px = None
             if hasattr(self, "_reset_cam2_feedback_points"):
                 self._reset_cam2_feedback_points()
             self.btn_wizard_retry.setText("처음 위치부터")
@@ -445,11 +470,18 @@ class SetupWizardMixin:
             self.ball_calib_done = True
             self.btn_wizard_sub2.hide()
             self._set_papa_stage_animated("papa3")
-            self._set_papa_dialog(
-                "STEP 6 완료 · 이제 시작(티샷) 위치에 공을 놓으세요!",
-                "5곳 좌표 보정이 모두 끝났습니다! 원하는 시작 위치에 공을 내려놓고 손을 치우면 1.5초 후 자동 시작됩니다!",
-                praise_mode=True,
-            )
+            if getattr(self, "game_mode", "PRACTICE") == "AI_VS_HUMAN":
+                self._set_papa_dialog(
+                    "STEP 6 완료 · 흰공(나) & 주황공(AI)을 시작 위치에 놓으세요!",
+                    "5곳 좌표 보정이 모두 끝났습니다! 흰공과 주황공을 시작 위치에 놓고 손을 치우면 1.5초 후 자동 시작됩니다!",
+                    praise_mode=True,
+                )
+            else:
+                self._set_papa_dialog(
+                    "STEP 6 완료 · 이제 시작(티샷) 위치에 공을 놓으세요!",
+                    "5곳 좌표 보정이 모두 끝났습니다! 원하는 시작 위치에 공을 내려놓고 손을 치우면 1.5초 후 자동 시작됩니다!",
+                    praise_mode=True,
+                )
             self._style_confirm_button(True, "⛳ 바로 시작!", is_start=True)
 
     # =========================================================================
@@ -514,7 +546,23 @@ class SetupWizardMixin:
                     )
 
         elif step == "depth_corners":
+            if getattr(self, "_depth_manual_override", False) and len(self.depth_pts) < 4:
+                self._style_confirm_button(False, f"ROI {len(self.depth_pts)}/4점")
+                self._set_papa_dialog(
+                    "STEP 2 · Depth ROI 지정",
+                    f"경기장 좌상→우상→우하→좌하를 클릭하세요 ({len(self.depth_pts)}/4). 우클릭: 처음부터 다시 지정",
+                    praise_mode=False,
+                )
+                return
             if getattr(self, "_depth_manual_override", False) and len(self.depth_pts) == 4:
+                if not getattr(self, "_last_depth_roi_ok", False):
+                    self._style_confirm_button(False, "ROI 확인 필요")
+                    self._set_papa_dialog(
+                        "STEP 2 · ROI/Depth 확인",
+                        getattr(self, "_depth_roi_status", "Depth 수신 대기"),
+                        praise_mode=False,
+                    )
+                    return
                 idx = int(getattr(self, "_selected_corner_idx", 0)) % 4
                 px, py = self.depth_pts[idx]
                 self._set_papa_stage_animated("papa3")
@@ -689,17 +737,37 @@ class SetupWizardMixin:
                         praise_mode=False,
                     )
             else:
+                is_dual = getattr(self, "game_mode", "PRACTICE") == "AI_VS_HUMAN"
+                ai_ok = (not is_dual) or bool(getattr(self, "ai_ball_found", False) or getattr(self, "ai_ball2_found", False))
                 if self.ball_found or self.ball2_found:
                     cur_xy = self.ball_xy_mm if self.ball_found else self.ball2_xy_mm
                     prev_tee = getattr(self, "_prev_tee_ball_xy", cur_xy)
                     move_mm = float(np.hypot(cur_xy[0] - prev_tee[0], cur_xy[1] - prev_tee[1]))
                     self._prev_tee_ball_xy = cur_xy
 
-                    if move_mm < 5.0:
+                    if is_dual and not ai_ok:
+                        self._auto_tee_hold = 0.0
+                        self._set_papa_dialog(
+                            "STEP 6 · 흰공 확인! 주황공(AI)을 놓아주세요",
+                            f"흰공 위치 ({cur_xy[0]:.0f}, {cur_xy[1]:.0f})mm 확인됨 · 주황공을 시작 위치에 놓거나 [바로 시작!]을 누르세요.",
+                            praise_mode=False,
+                        )
+                    elif move_mm < 5.0:
                         self._auto_tee_hold = getattr(self, "_auto_tee_hold", 0.0) + dt
+                        if is_dual:
+                            ai_xy = getattr(self, "ai_locked_ball_xy_mm", (120.0, -120.0))
+                            msg_tee = (
+                                f"흰공 ({cur_xy[0]:.0f}, {cur_xy[1]:.0f}) · 주황공 ({ai_xy[0]:.0f}, {ai_xy[1]:.0f})mm 확인 중... "
+                                f"({self._auto_tee_hold:.1f}초 / {self.AUTO_TEE_START_HOLD_SEC:.1f}초 후 자동 시작!)"
+                            )
+                        else:
+                            msg_tee = (
+                                f"시작 위치 ({cur_xy[0]:.0f}, {cur_xy[1]:.0f})mm 확인 중... "
+                                f"({self._auto_tee_hold:.1f}초 / {self.AUTO_TEE_START_HOLD_SEC:.1f}초 후 자동 시작!)"
+                            )
                         self._set_papa_dialog(
                             "STEP 6 완료 · 티샷 시작 위치 포착!",
-                            f"시작 위치 ({cur_xy[0]:.0f}, {cur_xy[1]:.0f})mm 확인 중... ({self._auto_tee_hold:.1f}초 / {self.AUTO_TEE_START_HOLD_SEC:.1f}초 후 자동 시작!)",
+                            msg_tee,
                             praise_mode=True,
                         )
                         if self._auto_tee_hold >= self.AUTO_TEE_START_HOLD_SEC:
@@ -742,9 +810,14 @@ class SetupWizardMixin:
                 getattr(self, "_last_depth_valid", False) or getattr(self, "_depth_manual_override", False)
             ):
                 return
+            raw_depth = getattr(getattr(self, "cam", None), "latest_depth", None)
+            if raw_depth is not None and not self._update_depth_roi_warp(raw_depth):
+                self._style_confirm_button(False, "ROI/Depth 확인 필요")
+                return
             self.depth_pts_confirmed = True
             np.save(self.depth_corners_path, np.array(self.depth_pts, dtype=np.float32))
-            self._run_terrain_extraction(show_in_setup=True)
+            if self._run_terrain_extraction(show_in_setup=True) is False:
+                return
             self._enter_wizard_step("gates")
 
         elif step == "terrain_verify":
@@ -766,6 +839,10 @@ class SetupWizardMixin:
         elif step == "cam2_corners":
             if len(getattr(self, "pts2", [])) < 4:
                 return
+            if hasattr(self, "_ensure_cam2_pts2_aligned_with_gates"):
+                _, _, _, bgr2_c, real2_c, _ = self.get_logical_cam_streams()
+                if real2_c and bgr2_c is not None:
+                    self._ensure_cam2_pts2_aligned_with_gates(bgr2_c, force=True)
             self.pts2_confirmed = True
             np.save(self.corners2_path, np.array(self.pts2, dtype=np.float32))
             self._enter_wizard_step("ball_5pts")
@@ -806,6 +883,8 @@ class SetupWizardMixin:
             self._enter_wizard_step("cam1_corners")
 
         elif step in ("depth_corners", "terrain_verify"):
+            self._skip_initial_depth_roi = True
+            self._pending_default_depth_roi = False
             self.depth_pts = []
             self.depth_pts_confirmed = False
             self._depth_manual_override = False
@@ -853,7 +932,13 @@ class SetupWizardMixin:
 
         if step in ("depth_corners", "terrain_verify"):
             if len(self.depth_pts) == 4 and self.latest_warped_depth is not None:
-                self.save_floor_zero()
+                if not self.save_floor_zero():
+                    self._set_papa_dialog(
+                        "STEP 2 · 영점 저장 실패",
+                        getattr(self, "_depth_roi_status", "ROI와 Depth를 확인하세요."),
+                        praise_mode=False,
+                    )
+                    return
                 self._run_terrain_extraction(show_in_setup=True)
                 self._set_papa_dialog(
                     "STEP 2 · 빈 바닥 영점 저장 완료!",
@@ -888,6 +973,30 @@ class SetupWizardMixin:
             self.ball_calib_done = True
             self.ball_calib_idx = len(self.BALL_5PT_TARGETS)
             self._update_ball_5pt_prompt()
+
+    def _init_default_or_saved_depth_roi(self, depth_arr=None):
+        """수동 Depth ROI 시작 시 저장된 4점 또는 기본 초기 4점 박스를 미리 채웁니다."""
+        d_arr = depth_arr if depth_arr is not None else getattr(getattr(self, "cam", None), "latest_depth", None)
+        if d_arr is None:
+            d_arr = getattr(self, "_dummy_depth", None)
+        saved = self._load_pts_npy(self.depth_corners_path) if hasattr(self, "_load_pts_npy") else []
+        if len(saved) == 4:
+            pts_arr = np.asarray(saved, dtype=np.float32).reshape(4, 2)
+            if d_arr is not None and d_arr.ndim >= 2:
+                dh, dw = d_arr.shape[:2]
+                pts_arr[:, 0] = np.clip(pts_arr[:, 0], 0.0, float(max(dw - 1, 1)))
+                pts_arr[:, 1] = np.clip(pts_arr[:, 1], 0.0, float(max(dh - 1, 1)))
+            self.depth_pts = pts_arr.tolist()
+            self._pending_default_depth_roi = False
+            return
+        if d_arr is not None and d_arr.ndim >= 2:
+            dh, dw = d_arr.shape[:2]
+            self._pending_default_depth_roi = False
+        else:
+            dh, dw = 480, 640
+            self._pending_default_depth_roi = True
+        if hasattr(self, "_get_default_depth_roi_pts"):
+            self.depth_pts = self._get_default_depth_roi_pts(dw, dh)
 
     def _active_corner_context(self):
         """현재 위저드 스텝(cam1_corners/depth_corners/cam2_corners)의 점 리스트·이미지 크기·저장 경로를 반환."""
@@ -968,6 +1077,7 @@ class SetupWizardMixin:
             self._auto_cam1_hold = 0.0
         elif step == "depth_corners":
             self._auto_depth_hold = 0.0
+            self._pending_default_depth_roi = False
         elif step == "cam2_corners":
             self._auto_cam2_hold = 0.0
 

@@ -87,6 +87,7 @@ class GameDbSyncNode(Node):
                 "red_gate_progress": int(msg.red_gate_progress),
                 "white_score": int(msg.white_score),
                 "white_gate_progress": int(msg.white_gate_progress),
+                "difficulty": (getattr(msg, "difficulty", "") or "NORMAL").strip().upper() or "NORMAL",
             },
         )
 
@@ -180,6 +181,7 @@ class GameDbSyncNode(Node):
         gate_progress: int = 1,
         red_score: int = 0,
         red_gate_progress: int = 1,
+        difficulty: str = "NORMAL",
     ) -> bool:
         if not game_id:
             return False
@@ -210,7 +212,7 @@ class GameDbSyncNode(Node):
                     "current_score": int(red_score),
                     "gate_progress": int(red_gate_progress),
                     "ai_settings": {
-                        "difficulty": "NORMAL",
+                        "difficulty": (difficulty or "NORMAL").upper(),
                         "tactic_profile": "BALANCED",
                     },
                 }
@@ -238,7 +240,7 @@ class GameDbSyncNode(Node):
                         "current_score": int(red_score),
                         "gate_progress": int(red_gate_progress),
                         "ai_settings": {
-                            "difficulty": "NORMAL",
+                            "difficulty": (difficulty or "NORMAL").upper(),
                             "tactic_profile": "BALANCED",
                         },
                     }
@@ -312,6 +314,7 @@ class GameDbSyncNode(Node):
             gate_progress=data["white_gate_progress"],
             red_score=data.get("red_score", 0),
             red_gate_progress=data.get("red_gate_progress", 1),
+            difficulty=data.get("difficulty", "NORMAL"),
         )
         if not created_now:
             mode_upper = (data.get("game_mode") or "").upper()

@@ -380,6 +380,273 @@ class CharacterSelectDialog(QDialog):
         return self.selected_char, bool(self.chk_glasses.isChecked())
 
 
+class AiMatchSetupDialog(QDialog):
+    """AI 대결 모드 진입 전 난이도(하/중/상) 및 선공 선택 다이얼로그"""
+
+    DIFFICULTIES = (
+        ("EASY", "🐣 하 (입문)", "직선 위주 공략 · 실수 허용 · 마찰 보정 없음"),
+        ("NORMAL", "⛳ 중 (일반)", "안전 경로·우회 탐색 · 기본 마찰 보정"),
+        ("HARD", "🔥 상 (고수)", "LLM 전술 + 스파크 견제 · 풀 마찰 보정"),
+    )
+    FIRST_TURNS = (
+        ("HUMAN", "🙋 나 먼저 (흰공)"),
+        ("AI_BOT", "🤖 AI 먼저 (주황공)"),
+        ("RANDOM", "🎲 랜덤"),
+    )
+
+    def __init__(self, current_diff: str = "NORMAL", current_first: str = "HUMAN", parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("AI 대결 설정")
+        self.setModal(True)
+        self.setFixedSize(560, 440)
+        self.selected_difficulty = current_diff if current_diff in ("EASY", "NORMAL", "HARD") else "NORMAL"
+        self.selected_first_turn = current_first if current_first in ("HUMAN", "AI_BOT", "RANDOM") else "HUMAN"
+
+        self.setStyleSheet("""
+            QDialog { background-color: #ffffff; }
+            QLabel#ai_dlg_title { color: #0f172a; font-size: 20px; font-weight: bold; }
+            QLabel#ai_dlg_sub { color: #475569; font-size: 13px; }
+            QLabel#sec_lbl { color: #1e293b; font-size: 14px; font-weight: bold; }
+            QPushButton#btn_start_ai {
+                background-color: #16a34a; color: #ffffff; border: none;
+                border-radius: 8px; font-size: 15px; font-weight: bold; padding: 10px 22px;
+            }
+            QPushButton#btn_start_ai:hover { background-color: #15803d; }
+            QPushButton#btn_cancel_ai {
+                background-color: #e2e8f0; color: #334155; border: none;
+                border-radius: 8px; font-size: 14px; font-weight: bold; padding: 10px 18px;
+            }
+            QPushButton#btn_cancel_ai:hover { background-color: #cbd5e1; }
+        """)
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(22, 18, 22, 18)
+        root.setSpacing(12)
+
+        lbl_title = QLabel("🤖 AI 대결 · 2공 교대 경기")
+        lbl_title.setObjectName("ai_dlg_title")
+        lbl_title.setAlignment(Qt.AlignCenter)
+        root.addWidget(lbl_title)
+
+        lbl_sub = QLabel("⚪ 흰공(도전자) vs 🟠 주황공(로키 봇) · 1턴 1타 교대 · 먼저 골스틱 완주 시 승리!")
+        lbl_sub.setObjectName("ai_dlg_sub")
+        lbl_sub.setAlignment(Qt.AlignCenter)
+        root.addWidget(lbl_sub)
+
+        lbl_d = QLabel("1. AI 난이도 선택")
+        lbl_d.setObjectName("sec_lbl")
+        root.addWidget(lbl_d)
+
+        self._diff_cards = {}
+        diff_row = QHBoxLayout()
+        diff_row.setSpacing(10)
+        for key, title, desc in self.DIFFICULTIES:
+            card = QPushButton(f"{title}\n\n{desc}", self)
+            card.setCursor(Qt.PointingHandCursor)
+            card.setMinimumHeight(112)
+            card.clicked.connect(lambda _, k=key: self._pick_difficulty(k))
+            self._diff_cards[key] = card
+            diff_row.addWidget(card, stretch=1)
+        root.addLayout(diff_row)
+
+        lbl_f = QLabel("2. 선공 선택")
+        lbl_f.setObjectName("sec_lbl")
+        root.addWidget(lbl_f)
+
+        self._first_btns = {}
+        first_row = QHBoxLayout()
+        first_row.setSpacing(10)
+        for key, title in self.FIRST_TURNS:
+            btn = QPushButton(title, self)
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.setFixedHeight(44)
+            btn.clicked.connect(lambda _, k=key: self._pick_first_turn(k))
+            self._first_btns[key] = btn
+            first_row.addWidget(btn, stretch=1)
+        root.addLayout(first_row)
+
+        root.addStretch(1)
+
+        btn_row = QHBoxLayout()
+        btn_row.addStretch(1)
+        btn_cancel = QPushButton("취소")
+        btn_cancel.setObjectName("btn_cancel_ai")
+        btn_cancel.setCursor(Qt.PointingHandCursor)
+        btn_cancel.clicked.connect(self.reject)
+
+        btn_ok = QPushButton("세팅으로 이동 →")
+        btn_ok.setObjectName("btn_start_ai")
+        btn_ok.setCursor(Qt.PointingHandCursor)
+        btn_ok.clicked.connect(self.accept)
+
+        btn_row.addWidget(btn_cancel)
+        btn_row.addWidget(btn_ok)
+        root.addLayout(btn_row)
+
+        self._refresh_styles()
+
+    def _pick_difficulty(self, key: str):
+        self.selected_difficulty = key
+        self._refresh_styles()
+
+    def _pick_first_turn(self, key: str):
+        self.selected_first_turn = key
+        self._refresh_styles()
+
+    def _refresh_styles(self):
+        for key, btn in self._diff_cards.items():
+            sel = key == self.selected_difficulty
+            if sel:
+                btn.setStyleSheet(
+                    "QPushButton { background-color: #eff6ff; color: #1e3a8a; border: 3px solid #2563eb; "
+                    "border-radius: 12px; font-size: 13px; font-weight: bold; padding: 10px; text-align: center; }"
+                )
+            else:
+                btn.setStyleSheet(
+                    "QPushButton { background-color: #f8fafc; color: #475569; border: 2px solid #cbd5e1; "
+                    "border-radius: 12px; font-size: 12px; font-weight: bold; padding: 10px; text-align: center; }"
+                    "QPushButton:hover { background-color: #f1f5f9; }"
+                )
+        for key, btn in self._first_btns.items():
+            sel = key == self.selected_first_turn
+            if sel:
+                btn.setStyleSheet(
+                    "QPushButton { background-color: #ecfdf5; color: #065f46; border: 2px solid #10b981; "
+                    "border-radius: 10px; font-size: 13px; font-weight: bold; }"
+                )
+            else:
+                btn.setStyleSheet(
+                    "QPushButton { background-color: #f8fafc; color: #475569; border: 1px solid #cbd5e1; "
+                    "border-radius: 10px; font-size: 13px; font-weight: bold; }"
+                    "QPushButton:hover { background-color: #f1f5f9; }"
+                )
+
+    def result_selection(self):
+        return self.selected_difficulty, self.selected_first_turn
+
+
+class MatchResultDialog(QDialog):
+    """AI 대결 종료 결과 모달 (다시하기 / 난이도 변경 / 로비)"""
+
+    DIFF_KO = {"EASY": "하 (입문)", "NORMAL": "중 (일반)", "HARD": "상 (고수)"}
+
+    def __init__(
+        self,
+        human_score: int,
+        ai_score: int,
+        human_strokes: int,
+        ai_strokes: int,
+        difficulty: str,
+        human_cleared: bool,
+        ai_cleared: bool,
+        parent=None,
+    ):
+        super().__init__(parent)
+        self.setWindowTitle("AI 대결 결과")
+        self.setModal(True)
+        self.setFixedSize(460, 310)
+        self.action_choice = "LOBBY"
+
+        if human_cleared and not ai_cleared:
+            headline = "🏆 승리! 도전자님이 먼저 완주했습니다!"
+            accent = "#16a34a"
+        elif ai_cleared and not human_cleared:
+            headline = "🤖 아쉽네요! 로키 봇이 먼저 완주했습니다!"
+            accent = "#dc2626"
+        elif human_score > ai_score:
+            headline = "🏆 승리! 도전자님의 점수 우세!"
+            accent = "#16a34a"
+        elif ai_score > human_score:
+            headline = "🤖 패배! 로키 봇이 점수로 앞섰습니다."
+            accent = "#dc2626"
+        else:
+            headline = "🤝 무승부! 박빙의 승부였습니다!"
+            accent = "#2563eb"
+
+        self.setStyleSheet("QDialog { background-color: #ffffff; }")
+        root = QVBoxLayout(self)
+        root.setContentsMargins(24, 20, 24, 20)
+        root.setSpacing(12)
+
+        lbl_head = QLabel(headline)
+        lbl_head.setAlignment(Qt.AlignCenter)
+        lbl_head.setWordWrap(True)
+        lbl_head.setStyleSheet(f"color: {accent}; font-size: 19px; font-weight: bold;")
+        root.addWidget(lbl_head)
+
+        diff_txt = self.DIFF_KO.get(str(difficulty).upper(), str(difficulty))
+        lbl_badge = QLabel(f"난이도: {diff_txt}")
+        lbl_badge.setAlignment(Qt.AlignCenter)
+        lbl_badge.setStyleSheet(
+            "background-color: #f1f5f9; color: #334155; border: 1px solid #cbd5e1; "
+            "border-radius: 8px; font-size: 12px; font-weight: bold; padding: 4px 10px;"
+        )
+        root.addWidget(lbl_badge, alignment=Qt.AlignCenter)
+
+        box = QFrame(self)
+        box.setStyleSheet("QFrame { background-color: #f8fafc; border: 1px solid #cbd5e1; border-radius: 12px; }")
+        blay = QHBoxLayout(box)
+        blay.setContentsMargins(16, 14, 16, 14)
+
+        lbl_h = QLabel(f"⚪ 도전자 (흰공)\n{human_score} / 5점 ({human_strokes}타)")
+        lbl_h.setAlignment(Qt.AlignCenter)
+        lbl_h.setStyleSheet("color: #0f172a; font-size: 14px; font-weight: bold; border: none;")
+
+        lbl_vs = QLabel("VS")
+        lbl_vs.setAlignment(Qt.AlignCenter)
+        lbl_vs.setStyleSheet("color: #64748b; font-size: 15px; font-weight: bold; border: none;")
+
+        lbl_a = QLabel(f"🟠 로키 봇 (주황공)\n{ai_score} / 5점 ({ai_strokes}타)")
+        lbl_a.setAlignment(Qt.AlignCenter)
+        lbl_a.setStyleSheet("color: #c2410c; font-size: 14px; font-weight: bold; border: none;")
+
+        blay.addWidget(lbl_h, stretch=1)
+        blay.addWidget(lbl_vs)
+        blay.addWidget(lbl_a, stretch=1)
+        root.addWidget(box)
+
+        root.addStretch(1)
+
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(8)
+
+        btn_retry = QPushButton("🔄 다시하기")
+        btn_retry.setCursor(Qt.PointingHandCursor)
+        btn_retry.setStyleSheet(
+            "QPushButton { background-color: #16a34a; color: #ffffff; border: none; border-radius: 8px; "
+            "font-size: 13px; font-weight: bold; padding: 9px 14px; }"
+            "QPushButton:hover { background-color: #15803d; }"
+        )
+        btn_retry.clicked.connect(lambda: self._choose("RETRY"))
+
+        btn_diff = QPushButton("🎚 난이도 변경")
+        btn_diff.setCursor(Qt.PointingHandCursor)
+        btn_diff.setStyleSheet(
+            "QPushButton { background-color: #2563eb; color: #ffffff; border: none; border-radius: 8px; "
+            "font-size: 13px; font-weight: bold; padding: 9px 14px; }"
+            "QPushButton:hover { background-color: #1d4ed8; }"
+        )
+        btn_diff.clicked.connect(lambda: self._choose("CHANGE_DIFF"))
+
+        btn_lobby = QPushButton("🏠 로비로")
+        btn_lobby.setCursor(Qt.PointingHandCursor)
+        btn_lobby.setStyleSheet(
+            "QPushButton { background-color: #e2e8f0; color: #334155; border: none; border-radius: 8px; "
+            "font-size: 13px; font-weight: bold; padding: 9px 14px; }"
+            "QPushButton:hover { background-color: #cbd5e1; }"
+        )
+        btn_lobby.clicked.connect(lambda: self._choose("LOBBY"))
+
+        btn_row.addWidget(btn_retry, stretch=1)
+        btn_row.addWidget(btn_diff, stretch=1)
+        btn_row.addWidget(btn_lobby, stretch=1)
+        root.addLayout(btn_row)
+
+    def _choose(self, action: str):
+        self.action_choice = action
+        self.accept()
+
+
 class LobbyUiMixin:
     SFX_BOOST_PRESETS = {
         "mymood.wav": (1.0, 2.0),
@@ -391,6 +658,18 @@ class LobbyUiMixin:
             self.selected_character = "kim"
         if not hasattr(self, "lee_wear_glasses"):
             self.lee_wear_glasses = True
+        if not hasattr(self, "cam_brightness"):
+            self.cam_brightness = 128
+        if not hasattr(self, "cam_auto_exposure"):
+            self.cam_auto_exposure = True
+        if not hasattr(self, "cam_exposure"):
+            self.cam_exposure = 156
+        if not hasattr(self, "ai_difficulty"):
+            self.ai_difficulty = "NORMAL"
+        if not hasattr(self, "ai_first_turn"):
+            self.ai_first_turn = "HUMAN"
+        if not hasattr(self, "cam2_debug_enabled"):
+            self.cam2_debug_enabled = False
 
         if not os.path.exists(self.settings_path):
             return
@@ -404,8 +683,30 @@ class LobbyUiMixin:
             ch = str(data.get("character", "kim"))
             self.selected_character = "lee" if ch == "lee" else "kim"
             self.lee_wear_glasses = bool(data.get("lee_wear_glasses", True))
+            self.cam_brightness = int(np.clip(int(data.get("cam_brightness", 128)), 0, 255))
+            self.cam_auto_exposure = bool(data.get("cam_auto_exposure", True))
+            self.cam_exposure = int(np.clip(int(data.get("cam_exposure", 156)), 10, 500))
+            diff = str(data.get("ai_difficulty", "NORMAL")).upper()
+            self.ai_difficulty = diff if diff in ("EASY", "NORMAL", "HARD") else "NORMAL"
+            ft = str(data.get("ai_first_turn", "HUMAN")).upper()
+            self.ai_first_turn = ft if ft in ("HUMAN", "AI_BOT", "RANDOM") else "HUMAN"
+            self.cam2_debug_enabled = bool(data.get("cam2_debug_enabled", False))
         except Exception:
             pass
+
+    def _current_cam_settings(self) -> dict:
+        return {
+            "brightness": int(np.clip(int(getattr(self, "cam_brightness", 128)), 0, 255)),
+            "auto_exposure": bool(getattr(self, "cam_auto_exposure", True)),
+            "exposure": int(np.clip(int(getattr(self, "cam_exposure", 156)), 10, 500)),
+        }
+
+    def _apply_cam_settings(self, cam_cfg: dict):
+        if not isinstance(cam_cfg, dict):
+            return
+        for cam_obj in (getattr(self, "cam", None), getattr(self, "cam2", None)):
+            if cam_obj is not None and hasattr(cam_obj, "apply_camera_settings"):
+                cam_obj.apply_camera_settings(cam_cfg)
 
     def _save_user_settings(self):
         try:
@@ -414,6 +715,12 @@ class LobbyUiMixin:
                 "volume": self.music_volume,
                 "character": getattr(self, "selected_character", "kim"),
                 "lee_wear_glasses": bool(getattr(self, "lee_wear_glasses", True)),
+                "cam_brightness": int(getattr(self, "cam_brightness", 128)),
+                "cam_auto_exposure": bool(getattr(self, "cam_auto_exposure", True)),
+                "cam_exposure": int(getattr(self, "cam_exposure", 156)),
+                "ai_difficulty": getattr(self, "ai_difficulty", "NORMAL"),
+                "ai_first_turn": getattr(self, "ai_first_turn", "HUMAN"),
+                "cam2_debug_enabled": bool(getattr(self, "cam2_debug_enabled", False)),
             }
             with open(self.settings_path, "w", encoding="utf-8") as f:
                 json.dump(payload, f, ensure_ascii=False, indent=2)
@@ -806,7 +1113,20 @@ class LobbyUiMixin:
         self._logo_idle_timer.timeout.connect(self._animate_logo_idle)
         return page
 
+    def open_ai_match_setup_dialog(self) -> bool:
+        cur_diff = getattr(self, "ai_difficulty", "NORMAL")
+        cur_first = getattr(self, "ai_first_turn", "HUMAN")
+        dlg = AiMatchSetupDialog(cur_diff, cur_first, self)
+        if dlg.exec_() == QDialog.Accepted:
+            self.ai_difficulty, self.ai_first_turn = dlg.result_selection()
+            self._save_user_settings()
+            return True
+        return False
+
     def _select_game_mode(self, mode_name: str):
+        if mode_name == "AI_VS_HUMAN":
+            if not self.open_ai_match_setup_dialog():
+                return
         self.game_mode = mode_name
         self.enter_game_setup_page()
 
@@ -941,12 +1261,44 @@ class LobbyUiMixin:
             self._save_user_settings()
 
     def open_settings_dialog(self):
-        dlg = SettingsDialog(self.res_text, self.music_volume, self)
+        prev_cam = self._current_cam_settings()
+        cur_debug = (
+            self._is_cam2_debug_visible()
+            if hasattr(self, "_is_cam2_debug_visible")
+            else bool(getattr(self, "cam2_debug_enabled", False))
+        )
+        dlg = SettingsDialog(
+            self.res_text,
+            self.music_volume,
+            self,
+            cam_settings=prev_cam,
+            on_cam_change=self._apply_cam_settings,
+            cam2_debug_enabled=cur_debug,
+            on_debug_change=getattr(self, "_set_cam2_debug_enabled", None),
+        )
         if dlg.exec_() == QDialog.Accepted:
             res_str, w, h, new_vol = dlg.selected_settings()
+            cam_cfg = dlg.selected_cam_settings()
             self.res_text = res_str
             self.apply_window_size(w, h)
             self._apply_new_volume(new_vol)
+            self.cam_brightness = int(cam_cfg["brightness"])
+            self.cam_auto_exposure = bool(cam_cfg["auto_exposure"])
+            self.cam_exposure = int(cam_cfg["exposure"])
+            self._apply_cam_settings(cam_cfg)
+            self.cam2_debug_enabled = (
+                self._is_cam2_debug_visible()
+                if hasattr(self, "_is_cam2_debug_visible")
+                else dlg.selected_debug_enabled()
+            )
+            self._save_user_settings()
+        else:
+            self._apply_cam_settings(prev_cam)
+            self.cam2_debug_enabled = (
+                self._is_cam2_debug_visible()
+                if hasattr(self, "_is_cam2_debug_visible")
+                else cur_debug
+            )
             self._save_user_settings()
 
     def _back_to_lobby(self):

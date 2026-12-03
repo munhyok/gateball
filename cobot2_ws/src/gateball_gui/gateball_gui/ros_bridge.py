@@ -273,6 +273,7 @@ class RosBridgeThread(QThread):
             "white_score": msg.white_score,
             "red_gate_progress": msg.red_gate_progress,
             "white_gate_progress": msg.white_gate_progress,
+            "difficulty": getattr(msg, "difficulty", "") or "NORMAL",
         }
         self.game_state_received.emit(payload)
 
@@ -401,6 +402,7 @@ class RosBridgeThread(QThread):
         game_mode: str = "PRACTICE",
         red_score: int = 0,
         red_gate_progress: int = 1,
+        difficulty: str = "NORMAL",
     ) -> None:
         if self._state_pub is None or not rclpy.ok():
             return
@@ -415,6 +417,7 @@ class RosBridgeThread(QThread):
         msg.white_score = int(white_score)
         msg.red_gate_progress = int(red_gate_progress)
         msg.white_gate_progress = int(white_gate_progress)
+        msg.difficulty = str(difficulty or "NORMAL")
         self._state_pub.publish(msg)
 
     def publish_field_scan(
@@ -426,6 +429,7 @@ class RosBridgeThread(QThread):
         pole_xy_mm: Tuple[float, float] = (0.0, 0.0),
         scan_trigger: str = "TIMER",
         ball_surface_z_mm: float = 0.0,
+        balls: Optional[list] = None,
     ) -> None:
         if self._scan_pub is None or self._node is None or not rclpy.ok():
             return
@@ -435,7 +439,21 @@ class RosBridgeThread(QThread):
         msg.game_id = game_id
         msg.scan_trigger = scan_trigger
 
-        if ball_found and ball_xy_mm is not None:
+        if balls is not None:
+            for item in balls:
+                if not item.get("found", True):
+                    continue
+                xy = item.get("xy")
+                if xy is None:
+                    continue
+                bx, by = float(xy[0]), float(xy[1])
+                bz = float(item.get("z", 0.0))
+                msg.ball_ids.append(str(item.get("ball_id", "b_white")))
+                msg.ball_colors.append(str(item.get("color", "WHITE")).upper())
+                msg.ball_positions.append(Point(x=bx, y=by, z=bz))
+                in_bounds = abs(bx) <= 225.0 and abs(by) <= 225.0
+                msg.balls_in_bounds.append(bool(in_bounds))
+        elif ball_found and ball_xy_mm is not None:
             msg.ball_ids = ["b_white"]
             msg.ball_colors = ["WHITE"]
             msg.ball_positions = [

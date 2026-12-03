@@ -27,7 +27,13 @@ import game_config as cfg
 from assets_3d import ensure_latest_3d_assets
 from papa64_rig import Papa64CharacterRig
 from boss_lee_rig import BossLeeCharacterRig
-from camera_dialogs import HybridCameraReceiver, HAS_ROS2, rclpy
+from camera_dialogs import (
+    HybridCameraReceiver,
+    HAS_ROS2,
+    rclpy,
+    apply_cap_camera_settings,
+    apply_v4l2_camera_settings,
+)
 from vision_terrain_mixin import VisionTerrainMixin
 from lobby_ui_mixin import LobbyUiMixin
 from setup_page_mixin import SetupPageMixin
@@ -40,17 +46,28 @@ from plant_scan_mixin import PlantScanMixin
 class SecondaryWebcamReceiver:
     """1번 웹캠 및 RealSense 포트를 피해 두 번째 USB 웹캠을 백그라운드 스레드로 수신"""
 
-    def __init__(self, primary_cam, preferred_name: str = "c270"):
+    def __init__(self, primary_cam, preferred_name: str = "c270", cam_settings: dict = None):
         self.primary_cam = primary_cam
         self.preferred_name = preferred_name.lower()
         self.webcam_idx = -1
         self.latest_bgr = None
         self.last_frame_monotonic = 0.0
         self.connected = False
+        self._cam_settings = dict(cam_settings) if cam_settings else None
+        self._pending_cam_props = None
         self._stop_event = threading.Event()
         self._cap = None
         self._thread = threading.Thread(target=self._worker, daemon=True)
         self._thread.start()
+
+    def apply_camera_settings(self, settings: dict):
+        if not isinstance(settings, dict):
+            return
+        self._cam_settings = dict(settings)
+        if not self.connected or self.webcam_idx < 0:
+            return
+        if not apply_v4l2_camera_settings(self.webcam_idx, self._cam_settings):
+            self._pending_cam_props = dict(self._cam_settings)
 
     def _candidate_indices(self) -> list:
         exclude_idx = getattr(self.primary_cam, "webcam_idx", -1)
@@ -159,6 +176,8 @@ class SecondaryWebcamReceiver:
                     self.last_frame_monotonic = time.monotonic()
                     self.connected = True
                     fail_streak = 0
+                    if self._cam_settings is not None:
+                        self.apply_camera_settings(self._cam_settings)
                 else:
                     self.connected = False
                     self.webcam_idx = -1
@@ -166,6 +185,10 @@ class SecondaryWebcamReceiver:
                     continue
 
             try:
+                pending = self._pending_cam_props
+                if pending is not None:
+                    self._pending_cam_props = None
+                    apply_cap_camera_settings(self._cap, pending)
                 ret, frame = self._cap.read()
                 if ret and frame is not None and frame.size > 0:
                     self.latest_bgr = frame
@@ -261,6 +284,8 @@ class SandGolfGameWindow(
         self.H_cam2_to_mm = None
         self._latest_b2_warp_px = None
         self._fb_status_msg = ""
+        self.cam2_debug_dock = None
+        self.cam2_debug_dashboard = None
         self._load_cam2_feedback_model()
 
         self._audio_proc = None
@@ -353,11 +378,23 @@ class SandGolfGameWindow(
         self._locked_gate_exclude = None
 
         self.game_mode = "PRACTICE"
+        self.ai_difficulty = getattr(self, "ai_difficulty", "NORMAL")
+        self.ai_first_turn = getattr(self, "ai_first_turn", "HUMAN")
         self.turn_number = 1
         self.current_turn_type = "HUMAN"
         self.ai_target_stage = 1
         self.ai_score = 0
         self.ai_stroke_count = 0
+
+        self.ai_locked_ball_xy_mm = (120.0, -120.0)
+        self.ai_ball_xy_mm = (120.0, -120.0)
+        self.ai_ball_found = False
+        self.ai_ball2_xy_mm = (120.0, -120.0)
+        self.ai_ball2_found = False
+        self.ai_ever_ball_found = False
+        self.ai_last_valid_ball_xy_mm = (120.0, -120.0)
+        self.ai_ball_spin_deg = 0.0
+        self._result_dialog_shown = False
 
         self.next_target_stage = 1
         self.score = 0
@@ -371,6 +408,7 @@ class SandGolfGameWindow(
         self.setup_view_locked = False
 
         self._ball_actor = None
+        self._ai_ball_actor = None
         self._target_ring_actor = None
         self._aim_line_actor = None
         self._aim_dots_actor = None
@@ -398,9 +436,22 @@ class SandGolfGameWindow(
         ball_path = os.path.join(self.plys_dir, "ball_white.ply")
         self._ball_asset_mesh = pv.read(ball_path) if os.path.exists(ball_path) else None
 
+        ai_ball_path = os.path.join(self.plys_dir, "ball_orange.ply")
+        self._ai_ball_asset_mesh = pv.read(ai_ball_path) if os.path.exists(ai_ball_path) else None
+
         use_internal_ros = not getattr(self, "_use_external_ros_depth", False)
-        self.cam = HybridCameraReceiver(webcam_name="C270", fallback_idx=8, use_internal_ros=use_internal_ros)
-        self.cam2 = SecondaryWebcamReceiver(primary_cam=self.cam, preferred_name="c270")
+        init_cam_cfg = self._current_cam_settings()
+        self.cam = HybridCameraReceiver(
+            webcam_name="C270",
+            fallback_idx=8,
+            use_internal_ros=use_internal_ros,
+            cam_settings=init_cam_cfg,
+        )
+        self.cam2 = SecondaryWebcamReceiver(
+            primary_cam=self.cam,
+            preferred_name="c270",
+            cam_settings=init_cam_cfg,
+        )
 
         self.stack = QStackedWidget()
         self.setCentralWidget(self.stack)
@@ -428,6 +479,10 @@ class SandGolfGameWindow(
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._on_timer)
         self.timer.start(40)
+        if hasattr(self, "_ensure_cam2_debug_dock"):
+            self._ensure_cam2_debug_dock()
+        if getattr(self, "cam2_debug_enabled", False) and hasattr(self, "_set_cam2_debug_enabled"):
+            QTimer.singleShot(120, lambda: self._set_cam2_debug_enabled(True) if not self._is_closing else None)
 
     def apply_selected_character(self, char_key: str, wear_glasses: bool = True):
         """로비에서 선택한 캐릭터(김사장 / 이경영)와 안경 옵션을 즉시 반영"""
@@ -595,6 +650,8 @@ class SandGolfGameWindow(
         self.H_cam2_to_mm = None
         self._cam2_offset_mm = (0.0, 0.0)
         self._fb_status_msg = ""
+        if hasattr(self, "_invalidate_cam2_detector"):
+            self._invalidate_cam2_detector()
         for p in (self.cam2_fb_pairs_path, self.cam2_H_path):
             if os.path.exists(p):
                 try:
@@ -643,6 +700,7 @@ class SandGolfGameWindow(
 
     def _reset_cam2_corners(self):
         self.pts2 = []
+        self._cam2_pts2_auto_aligned = False
         if os.path.exists(self.corners2_path):
             try:
                 os.remove(self.corners2_path)
@@ -659,6 +717,12 @@ class SandGolfGameWindow(
         self.timer.stop()
         self._stop_all_animations()
         self._stop_current_audio_proc()
+        dbg_dock = getattr(self, "cam2_debug_dock", None)
+        if dbg_dock is not None:
+            try:
+                dbg_dock.close()
+            except Exception:
+                pass
         for p in (getattr(self, "setup_plotter", None), getattr(self, "play_plotter", None)):
             if p is not None:
                 try:

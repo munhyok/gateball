@@ -496,10 +496,11 @@ class PlaySceneMixin:
 
     def _sync_address_rig_and_guide(self):
         aim_rad = np.deg2rad(self.aim_yaw_deg)
-        self.player_rig.place_for_address(self.locked_ball_xy_mm, aim_rad, self._surface_z_mm)
+        ball_xy = self._active_ball_xy() if hasattr(self, "_active_ball_xy") else self.locked_ball_xy_mm
+        self.player_rig.place_for_address(ball_xy, aim_rad, self._surface_z_mm)
         self.player_rig.apply_pose()
 
-        bx, by = self.locked_ball_xy_mm
+        bx, by = ball_xy
         fx, fy = float(np.cos(aim_rad)), float(np.sin(aim_rad))
         dists = np.linspace(10.0, 155.0, 14)
         pts = []
@@ -513,7 +514,7 @@ class PlaySceneMixin:
         if self._aim_dots_actor is not None:
             self.play_plotter.remove_actor(self._aim_dots_actor, render=False)
         blocked_plant = (
-            self._is_aim_blocked_by_plants(self.locked_ball_xy_mm, self.aim_yaw_deg)
+            self._is_aim_blocked_by_plants(ball_xy, self.aim_yaw_deg)
             if hasattr(self, "_is_aim_blocked_by_plants")
             else None
         )
@@ -553,8 +554,8 @@ class PlaySceneMixin:
         if render_now and self._play_scene_built:
             self.play_plotter.render()
 
-    def _set_ball_actor_pose(self, bx: float, by: float, roll_deg: float = 0.0, move_yaw_deg: float = 0.0):
-        if self._ball_actor is None:
+    def _apply_ball_actor_pose(self, actor, bx: float, by: float, roll_deg: float = 0.0, move_yaw_deg: float = 0.0):
+        if actor is None:
             return
         bz = self._surface_z_mm(bx, by) + self.ball_radius
         yr = np.deg2rad(move_yaw_deg)
@@ -567,7 +568,13 @@ class PlaySceneMixin:
         M = np.eye(4, dtype=np.float64)
         M[:3, :3] = Rz @ Ry
         M[:3, 3] = [bx, by, bz]
-        self._ball_actor.user_matrix = M
+        actor.user_matrix = M
+
+    def _set_ball_actor_pose(self, bx: float, by: float, roll_deg: float = 0.0, move_yaw_deg: float = 0.0):
+        self._apply_ball_actor_pose(self._ball_actor, bx, by, roll_deg=roll_deg, move_yaw_deg=move_yaw_deg)
+
+    def _set_ai_ball_actor_pose(self, bx: float, by: float, roll_deg: float = 0.0, move_yaw_deg: float = 0.0):
+        self._apply_ball_actor_pose(getattr(self, "_ai_ball_actor", None), bx, by, roll_deg=roll_deg, move_yaw_deg=move_yaw_deg)
 
     def _rebuild_play_scene(self):
         if self._is_closing or self.stack.currentWidget() is not self.play_page:
@@ -589,6 +596,7 @@ class PlaySceneMixin:
 
         if not self._play_scene_built:
             self._ball_actor = None
+            self._ai_ball_actor = None
             self._target_ring_actor = None
             self._hazard_drop_actor = None
             self._aim_dots_actor = None
@@ -646,10 +654,27 @@ class PlaySceneMixin:
                 ball_sphere = pv.Sphere(radius=self.ball_radius, center=(0.0, 0.0, 0.0))
                 self._ball_actor = self.play_plotter.add_mesh(ball_sphere, color="#FFFFFF", smooth_shading=True, name="golf_ball")
 
+            if getattr(self, "game_mode", "PRACTICE") == "AI_VS_HUMAN":
+                ai_mesh = getattr(self, "_ai_ball_asset_mesh", None)
+                if ai_mesh is not None:
+                    ai_copy = ai_mesh.copy()
+                    s_acol = "RGBA" if "RGBA" in ai_copy.point_data else "RGB"
+                    self._ai_ball_actor = self.play_plotter.add_mesh(
+                        ai_copy, scalars=s_acol, rgb=True, smooth_shading=True, specular=0.40, name="ai_golf_ball"
+                    )
+                else:
+                    ai_sphere = pv.Sphere(radius=self.ball_radius, center=(0.0, 0.0, 0.0))
+                    self._ai_ball_actor = self.play_plotter.add_mesh(
+                        ai_sphere, color="#f97316", smooth_shading=True, name="ai_golf_ball"
+                    )
+
             self.player_rig.add_to_plotter(self.play_plotter, prefix="papa64")
             self._play_scene_built = True
 
         self._set_ball_actor_pose(self.locked_ball_xy_mm[0], self.locked_ball_xy_mm[1])
+        if getattr(self, "_ai_ball_actor", None) is not None:
+            ai_xy = getattr(self, "ai_locked_ball_xy_mm", (120.0, -120.0))
+            self._set_ai_ball_actor_pose(ai_xy[0], ai_xy[1])
         self._update_target_highlight_ring(render_now=False)
         self._reposition_overlays()
         self._reposition_play_hud()

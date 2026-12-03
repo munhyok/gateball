@@ -2,5 +2,11 @@
   "resolution": "1280x720",
   "volume": 27,
   "character": "lee",
-  "lee_wear_glasses": true
+  "lee_wear_glasses": true,
+  "cam_brightness": 128,
+  "cam_auto_exposure": true,
+  "cam_exposure": 156,
+  "ai_difficulty": "NORMAL",
+  "ai_first_turn": "HUMAN",
+  "cam2_debug_enabled": false
 }
