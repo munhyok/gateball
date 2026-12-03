@@ -1,1 +1,7 @@
-/home/ubuntu/gateball/cobot2_ws/src/doosan-robot2/dsr_msgs2/msg/TorqueRtStream.msg
+#____________________________________________________________________________________________
+# torque_rt
+# 
+#____________________________________________________________________________________________
+
+float64[6] tor               # motor torque
+float64    time              # time

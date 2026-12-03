@@ -150,9 +150,13 @@ class PlaySceneMixin:
         btn_rescan_field.setToolTip("현재 카메라 화면에서 공·게이트·골스틱 최신 위치를 다시 찾습니다.")
         btn_rescan_field.setStyleSheet(mini_btn_css)
         btn_rescan_field.clicked.connect(
-            lambda: self._rescan_field_from_cameras(scan_gates=True, render_scene=True)
-            if hasattr(self, "_rescan_field_from_cameras")
-            else None
+            lambda: self._on_manual_field_rescan_clicked()
+            if hasattr(self, "_on_manual_field_rescan_clicked")
+            else (
+                self._rescan_field_from_cameras(scan_gates=True, render_scene=True)
+                if hasattr(self, "_rescan_field_from_cameras")
+                else None
+            )
         )
 
         tr_layout.addWidget(self.lbl_score_title)
@@ -508,9 +512,15 @@ class PlaySceneMixin:
 
         if self._aim_dots_actor is not None:
             self.play_plotter.remove_actor(self._aim_dots_actor, render=False)
+        blocked_plant = (
+            self._is_aim_blocked_by_plants(self.locked_ball_xy_mm, self.aim_yaw_deg)
+            if hasattr(self, "_is_aim_blocked_by_plants")
+            else None
+        )
+        dot_color = "#f97316" if blocked_plant is not None else "#fde047"
         cloud = pv.PolyData(pts_arr)
         self._aim_dots_actor = self.play_plotter.add_mesh(
-            cloud, color="#fde047", point_size=9, render_points_as_spheres=True, name="aim_dots_guide", render=False
+            cloud, color=dot_color, point_size=9, render_points_as_spheres=True, name="aim_dots_guide", render=False
         )
         self._set_aim_guide_visible(True)
 
@@ -617,6 +627,7 @@ class PlaySceneMixin:
 
             px_mm, py_mm = self.locked_pole_xy_mm
             self._add_pole_to_plotter(self.play_plotter, px_mm, py_mm, name="goal_pole_mesh")
+            self._add_plants_to_plotter(self.play_plotter, preview=False)
 
             ring_mesh = pv.Disc(center=(0.0, 0.0, 0.0), inner=22.0, outer=26.5, normal=(0, 0, 1), c_res=40)
             self._target_ring_actor = self.play_plotter.add_mesh(ring_mesh, color="#facc15", opacity=0.85, name="target_ring")

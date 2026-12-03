@@ -1,1 +1,30 @@
-/home/ubuntu/gateball/cobot2_ws/build/gateball_msgs/rosidl_adapter/gateball_msgs/msg/GameState.idl
+// generated from rosidl_adapter/resource/msg.idl.em
+// with input from gateball_msgs/msg/GameState.msg
+// generated code does not contain a copyright notice
+
+
+module gateball_msgs {
+  module msg {
+    struct GameState {
+      string game_id;
+
+      string game_mode;
+
+      string status;
+
+      int32 turn_number;
+
+      string current_player_id;
+
+      string current_player_type;
+
+      int32 red_score;
+
+      int32 white_score;
+
+      int32 red_gate_progress;
+
+      int32 white_gate_progress;
+    };
+  };
+};

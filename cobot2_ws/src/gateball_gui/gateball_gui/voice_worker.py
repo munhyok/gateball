@@ -9,6 +9,7 @@ import sys
 import threading
 import time
 import types
+import uuid
 import wave
 from collections import deque
 from pathlib import Path
@@ -144,6 +145,10 @@ class VoiceWorker(QThread):
 
     state_changed = pyqtSignal(str)
     wakeword_detected = pyqtSignal()
+    interrupt_requested = pyqtSignal(str)
+    interrupt_finished = pyqtSignal(str)
+    voice_question_ready = pyqtSignal(str, str)
+    wake_backend_changed = pyqtSignal(str, bool)  # (wake_label, is_binary)
     transcript_ready = pyqtSignal(str)
     error_occurred = pyqtSignal(str)
     debug_log = pyqtSignal(str)
@@ -165,8 +170,13 @@ class VoiceWorker(QThread):
 
         self._stop_event = threading.Event()
         self._wakeword_enabled = threading.Event()
+        self._wake_detector_ready = threading.Event()
         self._ptt_requested = threading.Event()
         self._agent_speaking = threading.Event()
+        self._barge_lock = threading.Lock()
+        self._barge_ack = threading.Event()
+        self._barge_token = ""
+        self._wake_label = "헬로 로키"
         self._device_changed = threading.Event()
 
         self._device_lock = threading.Lock()
@@ -191,8 +201,10 @@ class VoiceWorker(QThread):
     def set_wakeword_enabled(self, enabled: bool) -> None:
         if enabled:
             self._wakeword_enabled.set()
-            self.state_changed.emit("LISTENING_WAKEWORD")
-            self.debug_log.emit("웨이크워드('헬로 로키') 감시 활성화")
+            self.state_changed.emit(
+                "LISTENING_WAKEWORD" if self._wake_detector_ready.is_set() else "MIC_IDLE"
+            )
+            self.debug_log.emit(f"웨이크워드('{self._wake_label}') 감시 활성화")
         else:
             self._wakeword_enabled.clear()
             self.state_changed.emit("MIC_IDLE")
@@ -210,6 +222,48 @@ class VoiceWorker(QThread):
         """GUI 마이크 버튼 클릭 시 1회 음성 녹음 및 STT를 요청합니다."""
         self.debug_log.emit("PTT(말하기) 버튼 요청됨")
         self._ptt_requested.set()
+
+    def acknowledge_interrupt(self, token: str) -> bool:
+        with self._barge_lock:
+            if token and token == self._barge_token:
+                self._agent_speaking.clear()
+                self._barge_ack.set()
+                return True
+        return False
+
+    def _capture_with_interrupt(self, sd_mod) -> None:
+        token = uuid.uuid4().hex.upper()
+        with self._barge_lock:
+            self._barge_token = token
+            self._barge_ack.clear()
+        self.state_changed.emit("INTERRUPTING")
+        self.interrupt_requested.emit(token)
+        sent = False
+        try:
+            deadline = time.monotonic() + 3.0
+            while not self._stop_event.is_set() and time.monotonic() < deadline:
+                if self._barge_ack.wait(0.05):
+                    break
+            if not self._barge_ack.is_set() or self._stop_event.is_set():
+                self.error_occurred.emit("음성 중단 확인 실패: Agent 연결을 확인해 주세요.")
+                return
+            if self._stop_event.wait(0.15):
+                return
+            sent = bool(self._record_and_transcribe(sd_mod, token))
+        except Exception as exc:
+            self.error_occurred.emit(f"음성 입력 오류: {exc}")
+        finally:
+            if not sent:
+                self.interrupt_finished.emit(token)
+            with self._barge_lock:
+                self._barge_token = ""
+                self._barge_ack.clear()
+            if not self._stop_event.is_set():
+                self.state_changed.emit(
+                    "LISTENING_WAKEWORD"
+                    if self._wakeword_enabled.is_set() and self._wake_detector_ready.is_set()
+                    else "MIC_IDLE"
+                )
 
     def stop(self) -> None:
         self._stop_event.set()
@@ -362,20 +416,31 @@ class VoiceWorker(QThread):
         )
         return np.concatenate(frames)
 
-    def _record_and_transcribe(self, sd_mod) -> None:
+    def _record_and_transcribe(self, sd_mod, token: str = "") -> bool:
         api_key = _load_openai_key()
         if not api_key:
             self.error_occurred.emit("OPENAI_API_KEY가 .env에 설정되지 않아 STT를 실행할 수 없습니다.")
             self.state_changed.emit("MIC_IDLE")
-            return
+            return False
+
+        if self._agent_speaking.is_set():
+            self.error_occurred.emit("음성 안내가 끝난 뒤 다시 말씀해 주세요.")
+            self.state_changed.emit("MIC_IDLE")
+            return False
 
         self.state_changed.emit("RECORDING")
         audio = self._record_vad(sd_mod)
+        if self._agent_speaking.is_set():
+            audio = None
         if audio is None:
             self.error_occurred.emit("음성이 감지되지 않았습니다.")
-            next_state = "LISTENING_WAKEWORD" if self._wakeword_enabled.is_set() else "MIC_IDLE"
+            next_state = (
+                "LISTENING_WAKEWORD"
+                if self._wakeword_enabled.is_set() and self._wake_detector_ready.is_set()
+                else "MIC_IDLE"
+            )
             self.state_changed.emit(next_state)
-            return
+            return False
 
         self.state_changed.emit("TRANSCRIBING")
         try:
@@ -393,13 +458,13 @@ class VoiceWorker(QThread):
             self.debug_log.emit(f"STT 요청 전송 ({stt_model}, {len(wav_bytes)} bytes)")
             t0 = time.monotonic()
 
-            client = OpenAI(api_key=api_key, timeout=30)
+            client = OpenAI(api_key=api_key, timeout=30, max_retries=0)
             transcript = client.audio.transcriptions.create(
                 model=stt_model,
                 file=("question.wav", wav_bytes, "audio/wav"),
                 language="ko",
                 prompt=(
-                    "게이트볼, 로키, 헬로 로키, 청팀, 홍팀, "
+                    "게이트볼, 로키, 헬로 로키, 안녕하세요, 청팀, 홍팀, "
                     "게이트, 골 폴, 타격, 점수, 승률, "
                     "취소, 로키 취소, 경기 종료, 경기 재개"
                 ),
@@ -409,13 +474,66 @@ class VoiceWorker(QThread):
             self.debug_log.emit(f"STT 응답 ({elapsed:.2f}s): {text!r}")
             if text:
                 self.transcript_ready.emit(text)
+                self.voice_question_ready.emit(text, token)
+                return True
             else:
                 self.error_occurred.emit("인식된 음성이 비어 있습니다.")
+                return False
         except Exception as exc:
             self.error_occurred.emit(f"Whisper STT 오류: {exc}")
+            return False
         finally:
-            next_state = "LISTENING_WAKEWORD" if self._wakeword_enabled.is_set() else "MIC_IDLE"
+            next_state = (
+                "LISTENING_WAKEWORD"
+                if self._wakeword_enabled.is_set() and self._wake_detector_ready.is_set()
+                else "MIC_IDLE"
+            )
             self.state_changed.emit(next_state)
+
+    def _init_wake_detector(self):
+        """환경에 따라 한국어 호출어('안녕하세요') 또는 OpenWakeWord('헬로 로키')를 초기화합니다."""
+        backend = os.getenv("GATEBALL_WAKEWORD_BACKEND", "auto").strip().lower()
+        self._wake_detector_ready.clear()
+
+        if backend in ("auto", "ko"):
+            try:
+                from gateball_gui.korean_wake import KEYWORD, KoreanWakeDetector
+
+                ko_detector = KoreanWakeDetector()
+                self._wake_label = KEYWORD
+                self._wake_detector_ready.set()
+                self.wake_backend_changed.emit(KEYWORD, True)
+                self.debug_log.emit(f"한국어 호출어 모델 로드 완료: '{KEYWORD}'")
+                return ko_detector, None, None
+            except Exception as exc:
+                self.debug_log.emit(f"한국어 호출어 미사용(폴백 시도): {exc}")
+                if backend == "ko":
+                    self.wake_backend_changed.emit("호출어 미사용(PTT)", False)
+                    return None, None, None
+
+        model_path = _find_wakeword_model()
+        if model_path:
+            try:
+                _prepare_tflite_runtime()
+                from openwakeword.model import Model
+
+                oww_model = Model(wakeword_models=[model_path], inference_framework="tflite")
+                oww_key = Path(model_path).stem
+                self._wake_label = "헬로 로키"
+                self._wake_detector_ready.set()
+                self.wake_backend_changed.emit("헬로 로키", False)
+                self.debug_log.emit(
+                    f"웨이크워드 모델 로드 완료: {Path(model_path).name} (임계값={self.wake_threshold:.2f})"
+                )
+                return None, oww_model, oww_key
+            except Exception as exc:
+                self.error_occurred.emit(f"OpenWakeWord 초기화 실패(PTT만 사용): {exc}")
+        else:
+            self.debug_log.emit(f"웨이크워드 모델 미발견({WAKEWORD_MODEL_FILENAME}) - PTT만 사용")
+
+        self._wake_label = "호출어 미사용(PTT)"
+        self.wake_backend_changed.emit(self._wake_label, False)
+        return None, None, None
 
     def run(self) -> None:
         try:
@@ -426,24 +544,11 @@ class VoiceWorker(QThread):
             self.error_occurred.emit(f"마이크 초기화 실패: {exc}")
             return
 
-        model_path = _find_wakeword_model()
-        oww_model = None
-        oww_key = None
-        if model_path:
-            try:
-                _prepare_tflite_runtime()
-                from openwakeword.model import Model
-
-                oww_model = Model(wakeword_models=[model_path], inference_framework="tflite")
-                oww_key = Path(model_path).stem
-                self.debug_log.emit(
-                    f"웨이크워드 모델 로드 완료: {Path(model_path).name} (임계값={self.wake_threshold:.2f})"
-                )
-            except Exception as exc:
-                self.error_occurred.emit(f"OpenWakeWord 초기화 실패(PTT만 사용): {exc}")
-                oww_model = None
-        else:
-            self.debug_log.emit(f"웨이크워드 모델 미발견({WAKEWORD_MODEL_FILENAME}) - PTT만 사용")
+        ko_detector, oww_model, oww_key = self._init_wake_detector()
+        if self._wakeword_enabled.is_set():
+            self.state_changed.emit(
+                "LISTENING_WAKEWORD" if self._wake_detector_ready.is_set() else "MIC_IDLE"
+            )
 
         stream = None
         last_telem_ts = 0.0
@@ -459,6 +564,8 @@ class VoiceWorker(QThread):
                         except Exception:
                             pass
                         stream = None
+                    if ko_detector is not None:
+                        ko_detector.reset()
                     if oww_model is not None:
                         oww_model.reset()
                     self._conf_history.clear()
@@ -473,14 +580,16 @@ class VoiceWorker(QThread):
                         stream.stop()
                         stream.close()
                         stream = None
-                    self._record_and_transcribe(sd)
+                    if ko_detector is not None:
+                        ko_detector.reset()
+                    if oww_model is not None:
+                        oww_model.reset()
+                    self._conf_history.clear()
+                    self._capture_with_interrupt(sd)
                     continue
 
-                if (
-                    self._wakeword_enabled.is_set()
-                    and oww_model is not None
-                    and not self._agent_speaking.is_set()
-                ):
+                detector_ready = (ko_detector is not None) or (oww_model is not None)
+                if self._wakeword_enabled.is_set() and detector_ready:
                     if stream is None:
                         try:
                             dev = self._current_device()
@@ -503,13 +612,30 @@ class VoiceWorker(QThread):
 
                     chunk = self._read_16k(stream, WAKEWORD_FRAME_MS)
                     if chunk is None:
-                        oww_model.reset()
+                        if ko_detector is not None:
+                            ko_detector.reset()
+                        if oww_model is not None:
+                            oww_model.reset()
                         self.debug_log.emit("오디오 버퍼 오버플로우 발생 - 모델 리셋")
                         continue
                     rms = self._chunk_rms(chunk)
-                    confidence = float(oww_model.predict(chunk).get(oww_key, 0.0))
-
                     now = time.monotonic()
+
+                    detected = False
+                    if ko_detector is not None:
+                        try:
+                            detected = ko_detector.feed(chunk)
+                        except Exception as exc:
+                            ko_detector = None
+                            self._wake_detector_ready.clear()
+                            self.error_occurred.emit(f"호출어 감지 오류 (마이크 버튼 사용 가능): {exc}")
+                            self.state_changed.emit("MIC_IDLE")
+                            continue
+                        confidence = 1.0 if detected else 0.0
+                    else:
+                        confidence = float(oww_model.predict(chunk).get(oww_key, 0.0))
+                        detected = confidence >= self.wake_threshold
+
                     peak_conf = self._update_peak_conf(confidence, now, window_sec=3.0)
                     if now - last_telem_ts >= 0.08:
                         last_telem_ts = now
@@ -520,27 +646,41 @@ class VoiceWorker(QThread):
                             peak_conf,
                         )
 
-                    if 0.08 <= confidence < self.wake_threshold and (now - last_cand_log_ts >= 0.5):
+                    if oww_model is not None and 0.08 <= confidence < self.wake_threshold and (now - last_cand_log_ts >= 0.5):
                         last_cand_log_ts = now
                         self.debug_log.emit(
                             f"웨이크워드 유사도={confidence:.3f} (임계값 {self.wake_threshold:.2f} 미만, RMS={rms:.0f})"
                         )
 
-                    if confidence >= self.wake_threshold:
+                    if (
+                        detected
+                        and self._wakeword_enabled.is_set()
+                        and not self._stop_event.is_set()
+                        and not self._device_changed.is_set()
+                        and not self._ptt_requested.is_set()
+                    ):
                         self.debug_log.emit(
-                            f"웨이크워드 감지! score={confidence:.3f} (임계값={self.wake_threshold:.2f}, RMS={rms:.0f})"
+                            f"호출어 감지({self._wake_label})! score={confidence:.3f}, RMS={rms:.0f}"
                         )
                         stream.stop()
                         stream.close()
                         stream = None
-                        oww_model.reset()
+                        if ko_detector is not None:
+                            ko_detector.reset()
+                        if oww_model is not None:
+                            oww_model.reset()
                         self.wakeword_detected.emit()
-                        self._record_and_transcribe(sd)
+                        self._capture_with_interrupt(sd)
                 else:
                     if stream is not None:
                         stream.stop()
                         stream.close()
                         stream = None
+                        if ko_detector is not None:
+                            ko_detector.reset()
+                        if oww_model is not None:
+                            oww_model.reset()
+                        self._conf_history.clear()
                     time.sleep(0.05)
         finally:
             if stream is not None:

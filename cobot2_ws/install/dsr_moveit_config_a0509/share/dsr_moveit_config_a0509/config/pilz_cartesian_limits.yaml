@@ -1,1 +1,7 @@
-/home/ubuntu/gateball/cobot2_ws/src/doosan-robot2/dsr_moveit2/dsr_moveit_config_a0509/config/pilz_cartesian_limits.yaml
+# Cartesian limits for the Pilz planner
+cartesian_limits:
+  max_trans_vel: 1.0       # [m/s]
+  max_trans_acc: 2.25      # [m/s^2]
+  max_trans_dec: -5.0      # [m/s^2]
+  max_rot_vel: 1.57        # [rad/s]
+

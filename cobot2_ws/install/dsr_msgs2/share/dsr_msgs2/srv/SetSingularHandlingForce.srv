@@ -1,1 +1,10 @@
-/home/ubuntu/gateball/cobot2_ws/src/doosan-robot2/dsr_msgs2/srv/SetSingularHandlingForce.srv
+#____________________________________________________________________________________________
+# set_singular_handling_force
+# 
+#____________________________________________________________________________________________
+
+int8 mode     # DR_SINGULARITY_ERROR(0)  : Return error when force control/compliance control is used
+              #                            within singularity area
+              # DR_SINGULARITY_IGNORE(1) : Ignore error processing
+---
+bool success

@@ -1,1 +1,7 @@
-/home/ubuntu/gateball/cobot2_ws/src/doosan-robot2/dsr_msgs2/srv/ResetWorkpieceWeight.srv
+#____________________________________________________________________________________________
+# reset_workpiece_weight
+# Initializes the weight data of the material to initialize the algorithm before measuring the weight of the material.
+# ____________________________________________________________________________________________
+
+---
+bool       success 

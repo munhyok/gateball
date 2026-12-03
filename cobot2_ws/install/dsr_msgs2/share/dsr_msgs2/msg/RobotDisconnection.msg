@@ -1,1 +1,1 @@
-/home/ubuntu/gateball/cobot2_ws/src/doosan-robot2/dsr_msgs2/msg/RobotDisconnection.msg
+### Event driven when the robot connection losts.

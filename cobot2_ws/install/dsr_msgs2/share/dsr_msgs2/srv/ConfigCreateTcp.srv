@@ -1,1 +1,9 @@
-/home/ubuntu/gateball/cobot2_ws/src/doosan-robot2/dsr_msgs2/srv/ConfigCreateTcp.srv
+#____________________________________________________________________________________________
+# config_create_tcp  
+# It is a service for registering and using robot TCP information in advance for safety
+#____________________________________________________________________________________________
+
+string          name         # tcp name 
+float64[6]      pos          # coordinates of the TCP 
+---
+bool success

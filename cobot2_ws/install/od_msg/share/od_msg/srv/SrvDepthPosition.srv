@@ -1,1 +1,3 @@
-/home/ubuntu/gateball/cobot2_ws/src/cobot2/yolo_container/od_msg/srv/SrvDepthPosition.srv
+string target
+---
+float64[] depth_position

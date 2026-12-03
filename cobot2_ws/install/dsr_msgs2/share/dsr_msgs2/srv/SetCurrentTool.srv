@@ -1,1 +1,8 @@
-/home/ubuntu/gateball/cobot2_ws/src/doosan-robot2/dsr_msgs2/srv/SetCurrentTool.srv
+#____________________________________________________________________________________________
+# set_current_tool
+# It is a service to set information about currently installed tool.  
+#____________________________________________________________________________________________
+
+string          name        # tool name
+---
+bool            success

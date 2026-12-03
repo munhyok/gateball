@@ -1,1 +1,8 @@
-/home/ubuntu/gateball/cobot2_ws/src/doosan-robot2/dsr_msgs2/srv/MoveWait.srv
+#____________________________________________________________________________________________
+# move_wait
+# This Service sets the waiting time between the previous motion command 
+# and the motion command in the next line.
+#____________________________________________________________________________________________
+
+---
+bool success

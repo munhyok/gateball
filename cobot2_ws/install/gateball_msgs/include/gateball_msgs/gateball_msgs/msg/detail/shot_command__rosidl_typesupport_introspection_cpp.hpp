@@ -1,1 +1,27 @@
-/home/ubuntu/gateball/cobot2_ws/build/gateball_msgs/rosidl_typesupport_introspection_cpp/gateball_msgs/msg/detail/shot_command__rosidl_typesupport_introspection_cpp.hpp
+// generated from rosidl_typesupport_introspection_cpp/resource/idl__rosidl_typesupport_introspection_cpp.h.em
+// with input from gateball_msgs:msg/ShotCommand.idl
+// generated code does not contain a copyright notice
+
+#ifndef GATEBALL_MSGS__MSG__DETAIL__SHOT_COMMAND__ROSIDL_TYPESUPPORT_INTROSPECTION_CPP_HPP_
+#define GATEBALL_MSGS__MSG__DETAIL__SHOT_COMMAND__ROSIDL_TYPESUPPORT_INTROSPECTION_CPP_HPP_
+
+
+#include "rosidl_runtime_c/message_type_support_struct.h"
+#include "rosidl_typesupport_interface/macros.h"
+#include "rosidl_typesupport_introspection_cpp/visibility_control.h"
+
+#ifdef __cplusplus
+extern "C"
+{
+#endif
+
+// TODO(dirk-thomas) these visibility macros should be message package specific
+ROSIDL_TYPESUPPORT_INTROSPECTION_CPP_PUBLIC
+const rosidl_message_type_support_t *
+  ROSIDL_TYPESUPPORT_INTERFACE__MESSAGE_SYMBOL_NAME(rosidl_typesupport_introspection_cpp, gateball_msgs, msg, ShotCommand)();
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif  // GATEBALL_MSGS__MSG__DETAIL__SHOT_COMMAND__ROSIDL_TYPESUPPORT_INTROSPECTION_CPP_HPP_

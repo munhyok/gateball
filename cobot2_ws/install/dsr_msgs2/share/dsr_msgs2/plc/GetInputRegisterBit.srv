@@ -1,1 +1,5 @@
-/home/ubuntu/gateball/cobot2_ws/src/doosan-robot2/dsr_msgs2/srv/plc/GetInputRegisterBit.srv
+uint16 address
+uint32 timeout_ms
+---
+bool success
+int32 value

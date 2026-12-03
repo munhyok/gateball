@@ -1,1 +1,7 @@
-/home/ubuntu/gateball/cobot2_ws/src/doosan-robot2/dsr_msgs2/srv/GetWorkpieceWeight.srv
+#____________________________________________________________________________________________
+# get_workpiece_weight
+#____________________________________________________________________________________________
+
+---
+float32       weight               # Measured weight, Negative value if error
+bool          success

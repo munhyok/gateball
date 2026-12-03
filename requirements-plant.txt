@@ -1,0 +1,4 @@
+# Additional dependency for an environment where the existing game already runs.
+# Uploaded best_seg.pt metadata: Ultralytics 8.4.224, yolov8n-seg, tree/rock.
+# Actual model inference was not executed in the delivery environment.
+ultralytics>=8.4.224,<9.0

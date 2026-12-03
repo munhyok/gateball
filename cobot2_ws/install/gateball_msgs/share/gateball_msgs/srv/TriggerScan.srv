@@ -1,1 +1,6 @@
-/home/ubuntu/gateball/cobot2_ws/src/gateball_msgs/srv/TriggerScan.srv
+string game_id
+string scan_trigger
+---
+bool success
+string scan_id
+string message

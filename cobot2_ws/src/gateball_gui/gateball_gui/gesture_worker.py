@@ -205,6 +205,7 @@ class GestureWorker(QThread):
         self._locked_event = threading.Event()
         self._recal_requested = threading.Event()
         self._zero_requested = threading.Event()
+        self._zero_silent_requested = threading.Event()
         self._recover_reset_requested = threading.Event()
 
         self.left = LeftJoystickController()
@@ -273,8 +274,11 @@ class GestureWorker(QThread):
     def recalibrate(self) -> None:
         self._recal_requested.set()
 
-    def reset_rz_zero(self) -> None:
-        self._zero_requested.set()
+    def reset_rz_zero(self, emit_signal: bool = True) -> None:
+        if emit_signal:
+            self._zero_requested.set()
+        else:
+            self._zero_silent_requested.set()
 
     def stop(self) -> None:
         self._stop_event.set()
@@ -476,13 +480,16 @@ class GestureWorker(QThread):
                     hx, hy = self.last_left_norm_xy
                     self.left.recenter(hx, hy)
 
-                if self._zero_requested.is_set():
+                if self._zero_requested.is_set() or self._zero_silent_requested.is_set():
+                    emit_zero = self._zero_requested.is_set()
                     self._zero_requested.clear()
+                    self._zero_silent_requested.clear()
                     self.left.angle = 0.0
                     self.left._reset_timers(was_rz=False)
                     self.left.need_rz_stop_pub = False
                     self.left.mode = "HOLD"
-                    self.rz_changed.emit(0.0)
+                    if emit_zero:
+                        self.rz_changed.emit(0.0)
 
                 now = time.time()
                 locked = self._locked_event.is_set()

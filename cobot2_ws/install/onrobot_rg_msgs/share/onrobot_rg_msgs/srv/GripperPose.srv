@@ -1,1 +1,3 @@
-/home/ubuntu/gateball/cobot2_ws/src/onrobot-ros2/onrobot_rg_msgs/srv/GripperPose.srv
+geometry_msgs/Pose2D known
+---
+geometry_msgs/Pose2D pose

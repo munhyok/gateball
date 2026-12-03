@@ -1,1 +1,7 @@
-/home/ubuntu/gateball/cobot2_ws/src/doosan-robot2/dsr_msgs2/srv/ChangeOperationSpeed.srv
+#____________________________________________________________________________________________
+# change_operation_speed
+#____________________________________________________________________________________________
+
+int8 speed              # operation speed: (1~100)
+---
+bool success

@@ -1,1 +1,7 @@
-/home/ubuntu/gateball/cobot2_ws/src/doosan-robot2/dsr_msgs2/srv/GetRtControlOutputVersionList.srv
+#____________________________________________________________________________________________
+# get_rt_control_output_version_list
+#____________________________________________________________________________________________
+
+---
+bool       success
+string     version

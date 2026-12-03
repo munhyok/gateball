@@ -1,1 +1,8 @@
-/home/ubuntu/gateball/cobot2_ws/src/doosan-robot2/dsr_msgs2/srv/SetCtrlBoxAnalogInputType.srv
+#____________________________________________________________________________________________
+# set_ctrl_box_analog_input_type  
+#____________________________________________________________________________________________
+
+int8        channel  # 1 = ch1, 2= ch2 
+int8        mode     # 0 = current, 1 = voltage
+---
+bool        success

@@ -1,1 +1,38 @@
-/home/ubuntu/gateball/cobot2_ws/build/gateball_msgs/rosidl_adapter/gateball_msgs/action/StrikeBall.idl
+// generated from rosidl_adapter/resource/action.idl.em
+// with input from gateball_msgs/action/StrikeBall.action
+// generated code does not contain a copyright notice
+
+
+module gateball_msgs {
+  module action {
+    @verbatim (language="comment", text=
+      "Goal")
+    struct StrikeBall_Goal {
+      string player_id;
+
+      double target_x;
+
+      double target_y;
+
+      double aim_direction_deg;
+
+      double intensity_percent;
+    };
+    @verbatim (language="comment", text=
+      "Result")
+    struct StrikeBall_Result {
+      boolean success;
+
+      boolean contact_confirmed;
+
+      double peak_force_n;
+
+      string failure_reason;
+    };
+    @verbatim (language="comment", text=
+      "Feedback")
+    struct StrikeBall_Feedback {
+      string current_phase;
+    };
+  };
+};

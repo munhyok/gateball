@@ -1,1 +1,12 @@
-/home/ubuntu/gateball/cobot2_ws/build/dsr_msgs2/rosidl_generator_cpp/dsr_msgs2/srv/get_robot_system.hpp
+// generated from rosidl_generator_cpp/resource/idl.hpp.em
+// generated code does not contain a copyright notice
+
+#ifndef DSR_MSGS2__SRV__GET_ROBOT_SYSTEM_HPP_
+#define DSR_MSGS2__SRV__GET_ROBOT_SYSTEM_HPP_
+
+#include "dsr_msgs2/srv/detail/get_robot_system__struct.hpp"
+#include "dsr_msgs2/srv/detail/get_robot_system__builder.hpp"
+#include "dsr_msgs2/srv/detail/get_robot_system__traits.hpp"
+#include "dsr_msgs2/srv/detail/get_robot_system__type_support.hpp"
+
+#endif  // DSR_MSGS2__SRV__GET_ROBOT_SYSTEM_HPP_

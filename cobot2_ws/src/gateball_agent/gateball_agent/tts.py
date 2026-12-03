@@ -48,15 +48,29 @@ class TTSManager:
                     self._current_proc.wait(timeout=1.0)
                 except subprocess.TimeoutExpired:
                     self._current_proc.kill()
+                    self._current_proc.wait(timeout=0.5)
             self._current_proc = None
 
-    def speak(self, text: str, cache: bool = True) -> bool:
+    def speak(
+        self,
+        text: str,
+        cache: bool = True,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> bool:
         """주어진 텍스트를 한국어 음성으로 합성·재생합니다. 중단 시 False를 반환합니다."""
         clean_text = (text or "").strip()
         if not clean_text:
             return True
 
         self._cancel_flag.clear()
+
+        def cancelled() -> bool:
+            return self._cancel_flag.is_set() or (
+                cancel_event is not None and cancel_event.is_set()
+            )
+
+        if cancelled():
+            return False
         try:
             import edge_tts
         except ImportError:
@@ -77,18 +91,18 @@ class TTSManager:
                 with open(tmp_path, "wb") as f:
                     f.write(cached_bytes)
             else:
-                ok = asyncio.run(self._synthesize(edge_tts, clean_text, tmp_path))
-                if not ok or self._cancel_flag.is_set():
+                ok = asyncio.run(self._synthesize(edge_tts, clean_text, tmp_path, cancelled))
+                if not ok or cancelled():
                     return False
                 if cache and len(self._cache) < 64:
                     with open(tmp_path, "rb") as f:
                         self._cache[clean_text] = f.read()
 
-            if self._cancel_flag.is_set():
+            if cancelled():
                 return False
 
             with self._proc_lock:
-                if self._cancel_flag.is_set():
+                if cancelled():
                     return False
                 self._current_proc = subprocess.Popen(
                     self._player_cmd + [tmp_path],
@@ -99,7 +113,7 @@ class TTSManager:
                 proc = self._current_proc
 
             while proc.poll() is None:
-                if self._cancel_flag.is_set():
+                if cancelled():
                     self.stop()
                     return False
                 time.sleep(0.02)
@@ -118,12 +132,18 @@ class TTSManager:
                 except OSError:
                     pass
 
-    async def _synthesize(self, edge_tts_mod, text: str, output_path: str) -> bool:
+    async def _synthesize(
+        self,
+        edge_tts_mod,
+        text: str,
+        output_path: str,
+        cancelled=None,
+    ) -> bool:
         communicator = edge_tts_mod.Communicate(text=text, voice=self.voice, rate=self.rate)
         task = asyncio.create_task(communicator.save(output_path))
         try:
             while not task.done():
-                if self._cancel_flag.is_set():
+                if (cancelled or self._cancel_flag.is_set)():
                     task.cancel()
                     return False
                 await asyncio.wait({task}, timeout=0.05)

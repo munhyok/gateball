@@ -1,1 +1,4 @@
-/home/ubuntu/gateball/cobot2_ws/src/doosan-robot2/dsr_msgs2/srv/plc/SetOutputRegisterBit.srv
+uint16 address
+int32 value
+---
+bool success

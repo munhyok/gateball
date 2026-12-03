@@ -1,1 +1,4 @@
-/home/ubuntu/gateball/cobot2_ws/src/onrobot-ros2/onrobot_rg_msgs/srv/SetCommand.srv
+string command
+---
+bool success
+string message

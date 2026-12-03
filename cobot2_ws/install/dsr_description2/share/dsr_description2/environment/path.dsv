@@ -1,1 +1,1 @@
-/home/ubuntu/gateball/cobot2_ws/build/dsr_description2/ament_cmake_environment_hooks/path.dsv
+prepend-non-duplicate-if-exists;PATH;bin

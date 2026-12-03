@@ -1,1 +1,8 @@
-/home/ubuntu/gateball/cobot2_ws/src/doosan-robot2/dsr_msgs2/msg/LogAlarm.msg
+#____________________________________________________________________________________________
+# log of alarm
+#____________________________________________________________________________________________
+
+int32         level
+int32         group
+int32         index
+string[3]     param

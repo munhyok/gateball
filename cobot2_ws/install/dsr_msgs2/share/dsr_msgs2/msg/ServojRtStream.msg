@@ -1,1 +1,9 @@
-/home/ubuntu/gateball/cobot2_ws/src/doosan-robot2/dsr_msgs2/msg/ServojRtStream.msg
+#____________________________________________________________________________________________
+# servoj_rt
+# 
+#____________________________________________________________________________________________
+
+float64[6] pos               # position  
+float64[6] vel               # velocity
+float64[6] acc               # acceleration
+float64    time              # time

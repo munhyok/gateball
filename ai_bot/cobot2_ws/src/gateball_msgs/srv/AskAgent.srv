@@ -1,0 +1,7 @@
+string user_text
+string game_id
+string source
+---
+bool success
+string reply_text
+string error_reason

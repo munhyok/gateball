@@ -1,1 +1,4 @@
-/home/ubuntu/gateball/cobot2_ws/src/gateball_msgs/msg/AgentStatus.msg
+string state
+string source
+string text
+string game_id

@@ -1,1 +1,7 @@
-/home/ubuntu/gateball/cobot2_ws/src/doosan-robot2/dsr_msgs2/srv/GetRtControlInputDataList.srv
+#____________________________________________________________________________________________
+# get_rt_control_input_data_list
+#____________________________________________________________________________________________
+string     version
+---
+bool       success
+string     data

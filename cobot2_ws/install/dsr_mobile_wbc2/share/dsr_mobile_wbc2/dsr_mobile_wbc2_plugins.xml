@@ -1,1 +1,9 @@
-/home/ubuntu/gateball/cobot2_ws/src/doosan-robot2/dsr_mobile_wbc2/dsr_mobile_wbc2_plugins.xml
+<library path="dsr_mobile_wbc2">
+  <class name="dsr_mobile_wbc2/WholeBodyController"
+         type="dsr_mobile_wbc2::WholeBodyController"
+         base_class_type="controller_interface::ControllerInterface">
+    <description>
+      Skeleton whole-body controller plugin for dual-arm mobile manipulator.
+    </description>
+  </class>
+</library>

@@ -1,1 +1,8 @@
-/home/ubuntu/gateball/cobot2_ws/src/doosan-robot2/dsr_msgs2/srv/Robotiq2FOpen.srv
+#____________________________________________________________________________________________
+# robotiq_2f_open
+# open the virtual robotiq gripper  
+#____________________________________________________________________________________________
+
+# None  
+---
+bool success

@@ -1,0 +1,17 @@
+{
+  "model_path": "models/best_seg.pt",
+  "confidence": 0.5,
+  "device": "cpu",
+  "imgsz": 640,
+  "scan_frames": 3,
+  "min_observations": 2,
+  "sample_interval_ms": 250,
+  "capture_timeout_s": 8.0,
+  "max_frame_age_s": 2.0,
+  "match_iou": 0.2,
+  "min_area_mm2": 16.0,
+  "tree_display_height_mm": 55.0,
+  "rock_display_height_mm": 20.0,
+  "show_labels": true,
+  "show_projection_outline": true
+}

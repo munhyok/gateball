@@ -1,4 +1,6 @@
 {
-  "resolution": "1600x900",
-  "volume": 0
+  "resolution": "1280x720",
+  "volume": 27,
+  "character": "lee",
+  "lee_wear_glasses": true
 }

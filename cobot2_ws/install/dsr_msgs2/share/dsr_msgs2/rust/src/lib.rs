@@ -1,1 +1,25 @@
-/home/ubuntu/gateball/cobot2_ws/build/dsr_msgs2/rosidl_generator_rs/dsr_msgs2/rust/src/lib.rs
+#![allow(non_camel_case_types)]
+#![allow(clippy::derive_partial_eq_without_eq)]
+#![allow(clippy::upper_case_acronyms)]
+
+#[path = "action.rs"]
+mod action_idiomatic;
+pub mod action {
+    pub use super::action_idiomatic::*;
+    pub mod rmw;
+}
+
+#[path = "msg.rs"]
+mod msg_idiomatic;
+pub mod msg {
+    pub use super::msg_idiomatic::*;
+    pub mod rmw;
+}
+
+#[path = "srv.rs"]
+mod srv_idiomatic;
+pub mod srv {
+    pub use super::srv_idiomatic::*;
+    pub mod rmw;
+}
+

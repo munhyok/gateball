@@ -1,1 +1,9 @@
-/home/ubuntu/gateball/cobot2_ws/src/doosan-robot2/dsr_msgs2/srv/ConfigDeleteModbus.srv
+#____________________________________________________________________________________________
+# config_delete_modbus 
+# It is a service to delete the Modbus I / O signal information registered 
+# in advance in the robot controller 
+#____________________________________________________________________________________________
+
+string      name       # modbus signal symbol 
+---
+bool success

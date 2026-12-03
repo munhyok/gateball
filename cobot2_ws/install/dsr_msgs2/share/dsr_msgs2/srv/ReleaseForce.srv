@@ -1,1 +1,7 @@
-/home/ubuntu/gateball/cobot2_ws/src/doosan-robot2/dsr_msgs2/srv/ReleaseForce.srv
+#____________________________________________________________________________________________
+# release_force  
+#____________________________________________________________________________________________
+
+float64    time # 0          # Time needed to reduce the force (0 ~ 1.0) 
+---
+bool       success 

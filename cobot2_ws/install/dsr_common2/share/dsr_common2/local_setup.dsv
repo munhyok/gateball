@@ -1,1 +1,2 @@
-/home/ubuntu/gateball/cobot2_ws/build/dsr_common2/ament_cmake_environment_hooks/local_setup.dsv
+source;share/dsr_common2/environment/ament_prefix_path.sh
+source;share/dsr_common2/environment/path.sh

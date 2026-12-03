@@ -1,1 +1,9 @@
-/home/ubuntu/gateball/cobot2_ws/src/doosan-robot2/dsr_msgs2/srv/GetModbusInput.srv
+#____________________________________________________________________________________________
+# get_modbus_input  
+# This service reads the signal from the Modbus system.
+#____________________________________________________________________________________________
+
+string      name    # modbus signal symbol
+---
+int32       value    # modbus signal value
+bool        success

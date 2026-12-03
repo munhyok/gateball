@@ -1,1 +1,2 @@
-/home/ubuntu/gateball/cobot2_ws/build/dsr_moveit_config_m1509/ament_cmake_environment_hooks/local_setup.dsv
+source;share/dsr_moveit_config_m1509/environment/ament_prefix_path.sh
+source;share/dsr_moveit_config_m1509/environment/path.sh

@@ -1,1 +1,1 @@
-/home/ubuntu/gateball/cobot2_ws/build/dsr_mobile_wbc2/ament_cmake_environment_hooks/library_path.dsv
+prepend-non-duplicate;LD_LIBRARY_PATH;lib

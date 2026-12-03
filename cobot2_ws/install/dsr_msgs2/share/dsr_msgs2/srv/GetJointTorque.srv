@@ -1,1 +1,9 @@
-/home/ubuntu/gateball/cobot2_ws/src/doosan-robot2/dsr_msgs2/srv/GetJointTorque.srv
+#____________________________________________________________________________________________
+# get_joint_torque()
+# returns the sensor torque value of the current joint.
+#____________________________________________________________________________________________
+# This service returns the sensor torque value of the current joint.
+
+---
+float64[6] jts         # value of JTS(Joint Torque Sensor) 
+bool       success

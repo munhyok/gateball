@@ -1,1 +1,7 @@
-/home/ubuntu/gateball/cobot2_ws/src/doosan-robot2/dsr_msgs2/srv/DrlResume.srv
+#____________________________________________________________________________________________
+# drl_script_resume  
+# It is a service to resume the currently paused DRL program in the robot controller.    
+#____________________________________________________________________________________________
+
+---
+bool success

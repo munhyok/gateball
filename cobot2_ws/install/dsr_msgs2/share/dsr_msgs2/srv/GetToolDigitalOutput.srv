@@ -1,1 +1,9 @@
-/home/ubuntu/gateball/cobot2_ws/src/doosan-robot2/dsr_msgs2/srv/GetToolDigitalOutput.srv
+#____________________________________________________________________________________________
+# get_tool_digital_output  
+# This service gets the current tool io output status.
+#____________________________________________________________________________________________
+
+int8       index   # flange digital output port(1 ~ 6)
+---
+int8       value   # Current output status (0 : ON, 1 : OFF)
+bool       success

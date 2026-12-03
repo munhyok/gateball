@@ -1,1 +1,4 @@
-/home/ubuntu/gateball/cobot2_ws/src/doosan-robot2/dsr_msgs2/srv/plc/SetOutputRegisterFloat.srv
+uint16 address
+float64 value
+---
+bool success

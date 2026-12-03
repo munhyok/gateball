@@ -1,1 +1,32 @@
-/home/ubuntu/gateball/cobot2_ws/build/gateball_msgs/rosidl_adapter/gateball_msgs/msg/FieldScan.idl
+// generated from rosidl_adapter/resource/msg.idl.em
+// with input from gateball_msgs/msg/FieldScan.msg
+// generated code does not contain a copyright notice
+
+#include "geometry_msgs/msg/Point.idl"
+#include "std_msgs/msg/Header.idl"
+
+module gateball_msgs {
+  module msg {
+    struct FieldScan {
+      std_msgs::msg::Header header;
+
+      string game_id;
+
+      string scan_trigger;
+
+      sequence<string> ball_ids;
+
+      sequence<string> ball_colors;
+
+      sequence<geometry_msgs::msg::Point> ball_positions;
+
+      sequence<boolean> balls_in_bounds;
+
+      sequence<int32> gate_numbers;
+
+      sequence<geometry_msgs::msg::Point> gate_positions;
+
+      sequence<double> gate_angles_deg;
+    };
+  };
+};

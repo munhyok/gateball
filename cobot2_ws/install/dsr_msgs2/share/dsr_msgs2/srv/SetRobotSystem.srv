@@ -1,1 +1,7 @@
-/home/ubuntu/gateball/cobot2_ws/src/doosan-robot2/dsr_msgs2/srv/SetRobotSystem.srv
+#____________________________________________________________________________________________
+# set_robot_system
+#____________________________________________________________________________________________
+
+int8 robot_system   # 0 : ROBOT_SYSTEM_REAL, 1 : ROBOT_SYSTEM_VIRTUAL
+---
+bool success

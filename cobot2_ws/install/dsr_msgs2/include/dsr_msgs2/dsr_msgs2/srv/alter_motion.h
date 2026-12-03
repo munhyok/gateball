@@ -1,1 +1,12 @@
-/home/ubuntu/gateball/cobot2_ws/build/dsr_msgs2/rosidl_generator_c/dsr_msgs2/srv/alter_motion.h
+// generated from rosidl_generator_c/resource/idl.h.em
+// with input from dsr_msgs2:srv/AlterMotion.idl
+// generated code does not contain a copyright notice
+
+#ifndef DSR_MSGS2__SRV__ALTER_MOTION_H_
+#define DSR_MSGS2__SRV__ALTER_MOTION_H_
+
+#include "dsr_msgs2/srv/detail/alter_motion__struct.h"
+#include "dsr_msgs2/srv/detail/alter_motion__functions.h"
+#include "dsr_msgs2/srv/detail/alter_motion__type_support.h"
+
+#endif  // DSR_MSGS2__SRV__ALTER_MOTION_H_

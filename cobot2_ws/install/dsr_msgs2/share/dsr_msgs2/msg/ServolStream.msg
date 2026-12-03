@@ -1,1 +1,9 @@
-/home/ubuntu/gateball/cobot2_ws/src/doosan-robot2/dsr_msgs2/msg/ServolStream.msg
+#____________________________________________________________________________________________
+# servol
+# 
+#____________________________________________________________________________________________
+
+float64[6] pos               # position  
+float64[2] vel               # velocity
+float64[2] acc               # acceleration
+float64    time              # time

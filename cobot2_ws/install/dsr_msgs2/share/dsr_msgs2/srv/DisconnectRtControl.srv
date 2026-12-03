@@ -1,1 +1,5 @@
-/home/ubuntu/gateball/cobot2_ws/src/doosan-robot2/dsr_msgs2/srv/DisconnectRtControl.srv
+#____________________________________________________________________________________________
+# disconnect_rt_control
+#____________________________________________________________________________________________
+---
+bool       success

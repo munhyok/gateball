@@ -1,1 +1,2 @@
-/home/ubuntu/gateball/cobot2_ws/src/doosan-robot2/dsr_moveit2/dsr_moveit_config_h2515/config/sensors_3d.yaml
+# The name of this file shouldn't be changed, or else the Setup Assistant won't detect it
+sensors: []

@@ -1,1 +1,15 @@
-/home/ubuntu/gateball/cobot2_ws/src/gateball_msgs/action/StrikeBall.action
+# Goal
+string player_id
+float64 target_x
+float64 target_y
+float64 aim_direction_deg
+float64 intensity_percent
+---
+# Result
+bool success
+bool contact_confirmed
+float64 peak_force_n
+string failure_reason
+---
+# Feedback
+string current_phase

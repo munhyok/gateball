@@ -1,1 +1,2 @@
-/home/ubuntu/gateball/cobot2_ws/src/doosan-robot2/dsr_common2/include/DRFL.h
+#pragma once
+#include "DRFLEx.h"

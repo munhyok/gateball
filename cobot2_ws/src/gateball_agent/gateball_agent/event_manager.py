@@ -28,6 +28,8 @@ class BriefingTask:
     source: str = field(compare=False)
     text: str = field(compare=False)
     game_id: str = field(compare=False, default="")
+    turn_number: int = field(compare=False, default=0)
+    expires_at: float = field(compare=False, default=0.0)
 
 
 class EventBriefingManager:

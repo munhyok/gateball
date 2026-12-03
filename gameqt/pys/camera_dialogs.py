@@ -63,7 +63,6 @@ def _decode_depth_image_msg(depth_msg, bridge=None):
             arr = arr * 1000.0
         return arr
 
-    # 기본값: 16UC1 / mono16 (mm 단위 uint16)
     dt = np.dtype(">u2" if big_endian else "<u2")
     cols = max(w, step // 2) if step >= w * 2 else w
     return np.frombuffer(raw, dtype=dt, count=h * cols).reshape(h, cols)[:, :w]
@@ -97,6 +96,7 @@ def find_webcam_index(preferred_name: str = "C270", fallback_idx: int = 8) -> in
 class HybridCameraReceiver:
     def __init__(self, webcam_name: str = "C270", fallback_idx: int = 8, use_internal_ros: bool = True):
         self.latest_bgr = None
+        self.last_frame_monotonic = 0.0
         self.latest_depth = None
         self._smooth_depth = None
         self._active_depth_topic = None
@@ -146,6 +146,7 @@ class HybridCameraReceiver:
             ret, frame = self._cap.read()
             if ret and frame is not None:
                 self.latest_bgr = frame
+                self.last_frame_monotonic = time.monotonic()
             else:
                 time.sleep(0.01)
 

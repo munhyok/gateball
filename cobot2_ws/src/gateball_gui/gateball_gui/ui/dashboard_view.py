@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from html import escape
 from typing import Any, Dict, List, Optional, Tuple
 
 from PyQt5.QtCore import Qt, pyqtSignal
@@ -93,6 +94,7 @@ class DashboardWidget(QWidget):
     """경기 상태/필드 뷰와 ROKEY 음성·채팅 패널을 통합한 대시보드 위젯."""
 
     ask_requested = pyqtSignal(str, str, str)  # text, game_id, source
+    chat_message_added = pyqtSignal(str, str)
     wakeword_toggled = pyqtSignal(bool)
     ptt_clicked = pyqtSignal()
     cancel_tts_clicked = pyqtSignal()
@@ -104,6 +106,8 @@ class DashboardWidget(QWidget):
         super().__init__(parent)
         self.compact = compact
         self.current_game_id = "game_20261127_101"
+        self._wake_label = "헬로 로키"
+        self._wake_binary = False
         self._build_ui()
 
     def _build_ui(self) -> None:
@@ -288,7 +292,17 @@ class DashboardWidget(QWidget):
         self.ask_requested.emit(text, game_id, "TEXT")
 
     def append_log(self, speaker: str, message: str) -> None:
-        self.chat_log.append(f"<b>[{speaker}]</b> {message}")
+        self.chat_log.append(f"<b>[{escape(str(speaker))}]</b> {escape(str(message))}")
+        self.chat_message_added.emit(str(speaker), str(message))
+
+    def set_wake_mode(self, label: str, is_binary: bool) -> None:
+        self._wake_label = label or "헬로 로키"
+        self._wake_binary = bool(is_binary)
+        self.wakeword_btn.setText(f"{self._wake_label} 감시")
+        if self._wake_binary:
+            self.wake_score_label.setText("호출어 감지 대기")
+        else:
+            self.wake_score_label.setText("로키 유사도: 0.000 | 최고: 0.000 / 0.30 (0%)")
 
     def _toggle_debug_view(self, checked: bool) -> None:
         self.debug_log_view.setVisible(checked)
@@ -330,6 +344,13 @@ class DashboardWidget(QWidget):
         self.waveform_widget.set_audio(sample_list, level_norm, max(wake_conf, peak_conf))
 
         ref_conf = max(float(wake_conf), float(peak_conf))
+        if self._wake_binary:
+            detected = ref_conf >= 1.0
+            self.wake_closeness_bar.setValue(100 if detected else 0)
+            self.wake_score_label.setText("최근 호출어 감지" if detected else "호출어 감지 대기")
+            self.wake_score_label.setStyleSheet("color: #4ade80; font-weight: bold;" if detected else "")
+            return
+
         closeness_pct = max(0, min(100, int(round((ref_conf / 0.30) * 100.0))))
         self.wake_closeness_bar.setValue(closeness_pct)
         self.wake_score_label.setText(

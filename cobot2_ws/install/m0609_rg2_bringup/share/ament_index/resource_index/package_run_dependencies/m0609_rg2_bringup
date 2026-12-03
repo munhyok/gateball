@@ -1,1 +1,1 @@
-/home/ubuntu/gateball/cobot2_ws/build/m0609_rg2_bringup/ament_cmake_index/share/ament_index/resource_index/package_run_dependencies/m0609_rg2_bringup
+ros2launch;robot_state_publisher;joint_state_publisher;controller_manager;rviz2;tf2_ros;xacro;rclpy;sensor_msgs;realsense2_camera;realsense2_description;dsr_bringup2;dsr_controller2;dsr_description2;onrobot_rg_control;onrobot_rg_description;onrobot_rg_msgs

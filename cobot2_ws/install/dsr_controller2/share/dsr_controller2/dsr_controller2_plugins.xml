@@ -1,1 +1,9 @@
-/home/ubuntu/gateball/cobot2_ws/src/doosan-robot2/dsr_controller2/dsr_controller2_plugins.xml
+<library path="dsr_controller2">
+  <class name="dsr_controller2/RobotController"
+         type="dsr_controller2::RobotController"
+         base_class_type="controller_interface::ControllerInterface">
+    <description>
+      Robot controller plugin for 6 dof robot tutorial.
+    </description>
+  </class>
+</library>

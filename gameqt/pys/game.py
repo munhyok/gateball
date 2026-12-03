@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""3D 턴제 게이트볼 메인 실행 파일 (자유 창 크기 조절 + 5단계 위저드 + 클린 풀스크린 3D 뷰어 버전)"""
+"""3D 턴제 게이트볼 메인 실행 파일 (김사장/이경영 캐릭터 선택 + 자유 창 조절 + 클린 풀스크린 뷰어 통합 버전)"""
 
 import glob
 import json
@@ -21,11 +21,12 @@ import numpy as np
 import pyvista as pv
 from PyQt5.QtCore import Qt, QTimer
 from PyQt5.QtGui import QIcon
-from PyQt5.QtWidgets import QApplication, QMainWindow, QStackedWidget
+from PyQt5.QtWidgets import QApplication, QMainWindow, QStackedWidget, QMessageBox
 
 import game_config as cfg
 from assets_3d import ensure_latest_3d_assets
 from papa64_rig import Papa64CharacterRig
+from boss_lee_rig import BossLeeCharacterRig
 from camera_dialogs import HybridCameraReceiver, HAS_ROS2, rclpy
 from vision_terrain_mixin import VisionTerrainMixin
 from lobby_ui_mixin import LobbyUiMixin
@@ -33,6 +34,7 @@ from setup_page_mixin import SetupPageMixin
 from play_scene_mixin import PlaySceneMixin
 from input_camera_mixin import InputCameraMixin
 from turn_rules_mixin import TurnRulesMixin
+from plant_scan_mixin import PlantScanMixin
 
 
 class SecondaryWebcamReceiver:
@@ -43,6 +45,7 @@ class SecondaryWebcamReceiver:
         self.preferred_name = preferred_name.lower()
         self.webcam_idx = -1
         self.latest_bgr = None
+        self.last_frame_monotonic = 0.0
         self.connected = False
         self._stop_event = threading.Event()
         self._cap = None
@@ -153,6 +156,7 @@ class SecondaryWebcamReceiver:
                     self._cap = opened_cap
                     self.webcam_idx = opened_idx
                     self.latest_bgr = first_frame
+                    self.last_frame_monotonic = time.monotonic()
                     self.connected = True
                     fail_streak = 0
                 else:
@@ -165,6 +169,7 @@ class SecondaryWebcamReceiver:
                 ret, frame = self._cap.read()
                 if ret and frame is not None and frame.size > 0:
                     self.latest_bgr = frame
+                    self.last_frame_monotonic = time.monotonic()
                     fail_streak = 0
                 else:
                     fail_streak += 1
@@ -196,6 +201,7 @@ class SecondaryWebcamReceiver:
 
 
 class SandGolfGameWindow(
+    PlantScanMixin,
     LobbyUiMixin,
     SetupPageMixin,
     VisionTerrainMixin,
@@ -243,6 +249,8 @@ class SandGolfGameWindow(
 
         self.res_text = "1280x720"
         self.music_volume = 70
+        self.selected_character = "kim"
+        self.lee_wear_glasses = True
         self._load_user_settings()
 
         self.cam_view_mode = "split"
@@ -273,6 +281,7 @@ class SandGolfGameWindow(
         self.warp_size = 480
         self.grid_res = 150
         self.size_mm = 450.0
+        self._init_plant_scan()
         self.ball_radius = cfg.BALL_RADIUS_MM
         self.pole_hit_radius_mm = cfg.POLE_HIT_RADIUS_MM
 
@@ -283,9 +292,14 @@ class SandGolfGameWindow(
         self.post_swing_delay_s = cfg.POST_SWING_DELAY_SEC
         self.settle_required_frames = cfg.SETTLE_REQUIRED_FRAMES
 
+        # 플레이어블 캐릭터 2종(김사장 / 이경영) 리그 준비 및 선택 적용
         self.papa_scale = cfg.PAPA_SCALE
         self.papa_swing_duration = cfg.PAPA_SWING_DURATION_SEC
-        self.player_rig = Papa64CharacterRig(self.plys_dir, scale=self.papa_scale)
+        self._rig_kim = Papa64CharacterRig(self.plys_dir, scale=self.papa_scale)
+        self._rig_lee = BossLeeCharacterRig(
+            self.plys_dir, scale=self.papa_scale, wear_glasses=self.lee_wear_glasses
+        )
+        self.player_rig = self._rig_lee if self.selected_character == "lee" else self._rig_kim
 
         self.locked_ball_xy_mm = (-120.0, -120.0)
         self.roll_start_xy_mm = (-120.0, -120.0)
@@ -404,7 +418,6 @@ class SandGolfGameWindow(
         if app_inst is not None:
             app_inst.installEventFilter(self)
 
-        # setFixedSize 잠금 해제: 마우스 드래그 창 조절 및 최대화 버튼 완전 개방!
         init_w, init_h = map(int, self.res_text.split("x"))
         self.setMinimumSize(960, 600)
         self.resize(init_w, init_h)
@@ -416,21 +429,30 @@ class SandGolfGameWindow(
         self.timer.timeout.connect(self._on_timer)
         self.timer.start(40)
 
-    def apply_window_size(self, w: int, h: int):
-        """설정창에서 해상도 변경 시에도 창 크기를 고정(Fixed)하지 않고 유연하게 리사이즈"""
-        self._stop_all_animations()
-        self.setMinimumSize(960, 600)
-        if self.isMaximized():
-            self.showNormal()
-        self.resize(w, h)
-        QTimer.singleShot(30, self._reposition_overlays)
-        if self.stack.currentWidget() is self.lobby_page:
-            QTimer.singleShot(30, self._play_lobby_intro_animation)
-        elif self.stack.currentWidget() is self.setup_page:
-            QTimer.singleShot(30, self._position_setup_character)
+    def apply_selected_character(self, char_key: str, wear_glasses: bool = True):
+        """로비에서 선택한 캐릭터(김사장 / 이경영)와 안경 옵션을 즉시 반영"""
+        self.selected_character = "lee" if char_key == "lee" else "kim"
+        self.lee_wear_glasses = bool(wear_glasses)
+        self._rig_lee.set_glasses_visible(self.lee_wear_glasses)
+
+        new_rig = self._rig_lee if self.selected_character == "lee" else self._rig_kim
+        if self.player_rig is not new_rig:
+            try:
+                self.player_rig.set_visibility(False)
+            except Exception:
+                pass
+            self.player_rig = new_rig
+            self._play_scene_built = False
+
+        if self.stack.currentWidget() is getattr(self, "play_page", None):
+            self._rebuild_play_scene()
+            if self.turn_phase == "AIMING":
+                self.player_rig.state = "address"
+                self.player_rig.set_visibility(True)
+                self._sync_address_rig_and_guide()
+                self.play_plotter.render()
 
     def resizeEvent(self, event):
-        """마우스로 창 테두리/모서리를 드래그해 크기를 조절할 때 모든 화면 요소를 실시간 정렬"""
         super().resizeEvent(event)
         if getattr(self, "_is_closing", False) or not hasattr(self, "stack"):
             return
@@ -478,6 +500,14 @@ class SandGolfGameWindow(
             except Exception:
                 self.H_cam2_to_mm = None
 
+    def _cam2_warp_px_to_raw_mm(self, u2: float, v2: float):
+        warp_sz = float(getattr(self, "warp_size", 480) or 480)
+        sz_mm = float(getattr(self, "size_mm", 450.0) or 450.0)
+        return (
+            (float(u2) / warp_sz) * sz_mm - (sz_mm / 2.0),
+            (sz_mm / 2.0) - (float(v2) / warp_sz) * sz_mm,
+        )
+
     def _recompute_and_save_cam2_homography(self):
         try:
             with open(self.cam2_fb_pairs_path, "w", encoding="utf-8") as f:
@@ -485,7 +515,13 @@ class SandGolfGameWindow(
         except Exception:
             pass
 
-        if len(self.cam2_fb_pairs) < 4:
+        valid_pairs = []
+        for p in self.cam2_fb_pairs:
+            rx, ry = self._cam2_warp_px_to_raw_mm(p["u2"], p["v2"])
+            if float(np.hypot(rx - float(p["x1"]), ry - float(p["y1"]))) <= 45.0:
+                valid_pairs.append(p)
+
+        if len(valid_pairs) < 4:
             self.H_cam2_to_mm = None
             if os.path.exists(self.cam2_H_path):
                 try:
@@ -494,15 +530,36 @@ class SandGolfGameWindow(
                     pass
             return False
 
-        src = np.array([[p["u2"], p["v2"]] for p in self.cam2_fb_pairs], dtype=np.float32)
-        dst = np.array([[p["x1"], p["y1"]] for p in self.cam2_fb_pairs], dtype=np.float32)
-        method = cv2.RANSAC if len(self.cam2_fb_pairs) >= 5 else 0
-        H, _ = cv2.findHomography(src, dst, method, 8.0)
-        if H is not None and H.shape == (3, 3):
-            self.H_cam2_to_mm = H.astype(np.float64)
+        def _fit_and_eval(subset):
+            src = np.array([[p["u2"], p["v2"]] for p in subset], dtype=np.float32)
+            dst = np.array([[p["x1"], p["y1"]] for p in subset], dtype=np.float32)
+            H_cand, _ = cv2.findHomography(src, dst, 0)
+            if H_cand is None or H_cand.shape != (3, 3):
+                return None, 1e9
+            proj = cv2.perspectiveTransform(src.reshape(-1, 1, 2), H_cand).reshape(-1, 2)
+            max_err = float(np.max(np.linalg.norm(proj - dst, axis=1)))
+            return H_cand.astype(np.float64), max_err
+
+        best_H, best_err = _fit_and_eval(valid_pairs)
+        if (best_H is None or best_err > 6.0) and len(valid_pairs) >= 5:
+            for drop_idx in range(len(valid_pairs)):
+                sub = [p for i, p in enumerate(valid_pairs) if i != drop_idx]
+                H_sub, err_sub = _fit_and_eval(sub)
+                if H_sub is not None and err_sub < best_err * 0.5 and err_sub <= 15.0:
+                    best_H, best_err = H_sub, err_sub
+
+        if best_H is not None and best_err <= 15.0:
+            self.H_cam2_to_mm = best_H
             np.save(self.cam2_H_path, self.H_cam2_to_mm)
             self._cam2_offset_mm = (0.0, 0.0)
             return True
+
+        self.H_cam2_to_mm = None
+        if os.path.exists(self.cam2_H_path):
+            try:
+                os.remove(self.cam2_H_path)
+            except Exception:
+                pass
         return False
 
     def _capture_cam1_to_cam2_feedback_point(self, allow_overwrite: bool = True):
@@ -512,6 +569,11 @@ class SandGolfGameWindow(
 
         u2, v2 = float(self._latest_b2_warp_px[0]), float(self._latest_b2_warp_px[1])
         x1, y1 = float(self.ball_xy_mm[0]), float(self.ball_xy_mm[1])
+        raw_x, raw_y = self._cam2_warp_px_to_raw_mm(u2, v2)
+        raw_err = float(np.hypot(raw_x - x1, raw_y - y1))
+        if raw_err > 45.0:
+            self._fb_status_msg = f"CAM2 오인식 제외 (오차 {raw_err:.0f}mm)"
+            return False
 
         replaced = False
         if allow_overwrite:
@@ -559,9 +621,23 @@ class SandGolfGameWindow(
             return b1, real_b, tag_b, b2, real_a, tag_a
 
     def _toggle_webcam_swap(self):
+        if self.stack.currentWidget() is self.play_page:
+            QMessageBox.information(
+                self,
+                "카메라 전환",
+                "카메라 전환은 로비/경기 설정에서 하세요. 전환 후 경기장 경계를 다시 맞춰야 합니다.",
+            )
+            return
+        self._cancel_plant_scan(clear=True)
         self.swap_webcams = not self.swap_webcams
         self._cam2_offset_mm = (0.0, 0.0)
         self._save_dual_cam_config()
+        if self.stack.currentWidget() is self.setup_page:
+            self.pts = []
+            self.pts2 = []
+            self._reset_cam2_feedback_points()
+            self.unlock_gate_positions()
+            self._enter_wizard_step("cam1_corners")
         if self.stack.currentWidget() is self.play_page:
             self.play_page.setFocus()
 
@@ -575,6 +651,9 @@ class SandGolfGameWindow(
         self._reset_cam2_feedback_points()
 
     def closeEvent(self, event):
+        if not self._shutdown_plant_scan():
+            event.ignore()
+            return
         self._is_closing = True
         self._held_actions.clear()
         self.timer.stop()

@@ -236,6 +236,94 @@ class GateballToolRegistry:
             return _to_json({"error": "저장된 게임 데이터가 없습니다."})
         return _to_json(self._compute_ball_to_next_gate(db, target_id, player_id or self.default_player_id))
 
+    def get_strategy_preview(
+        self,
+        game_id: Optional[str] = None,
+        turn_number: Optional[int] = None,
+    ) -> str:
+        """AI_SOLO 턴의 저장된 2D 기하 전략 및 발행 상태를 조회합니다."""
+        db = self._get_db()
+        if db is None:
+            return _to_json({"error": "MongoDB 연결 불가"})
+        gid = self._resolve_game_id(db, game_id)
+        game = db.get_game(gid) if gid else None
+        if not game or game.get("game_mode") != "AI_SOLO":
+            return _to_json({"error": "AI_SOLO 경기 기록이 없습니다."})
+        if turn_number is not None and (type(turn_number) is not int or turn_number < 1):
+            return _to_json({"error": "턴 번호가 유효하지 않습니다."})
+        query: Dict[str, Any] = {"game_id": gid, "player_id": "bot_m0609"}
+        if turn_number is not None:
+            query["turn_number"] = turn_number
+        doc = db.ai_decisions.find_one(
+            query, sort=[("turn_number", DESCENDING), ("timestamp", DESCENDING)]
+        )
+        if not doc:
+            return _to_json({"error": "저장된 AI 전략이 없습니다.", "game_id": gid})
+        action = doc.get("calculated_action") or {}
+        geometry = action.get("geometry_preview") or {}
+        if geometry.get("preview_only") is not True:
+            return _to_json(
+                {
+                    "error": "AI_SOLO 경로 계산 기록이 없습니다.",
+                    "game_id": gid,
+                    "turn_number": doc.get("turn_number"),
+                }
+            )
+        turn = doc.get("turn_number")
+        if type(turn) is not int or turn < 1:
+            return _to_json({"error": "저장된 턴 정보가 유효하지 않습니다."})
+        reservation = db.db["ai_shot_dispatches"].find_one({"_id": f"{gid}:turn:{turn}"}) or {}
+        dispatch_status = reservation.get("status", "UNKNOWN")
+        llm = doc.get("llm_output") or {}
+
+        def _point(value: Any) -> Optional[List[float]]:
+            if isinstance(value, (list, tuple)) and len(value) == 2 and all(_finite(v) for v in value):
+                return [float(value[0]), float(value[1])]
+            return None
+
+        start = _point(geometry.get("start_xy"))
+        end = _point(geometry.get("end_xy"))
+        aim = action.get("aim_deg")
+        power = action.get("power_percent")
+        distance = action.get("predicted_travel_dist_mm")
+        if (
+            start is None
+            or end is None
+            or not all(_finite(v) for v in (aim, power, distance))
+            or not 0 <= float(power) <= 100
+            or float(distance) < 0
+        ):
+            return _to_json({"error": "저장된 경로 수치가 유효하지 않습니다."})
+        reason = geometry.get("reason")
+        explanations = {
+            "direct_gate_crossing": "게이트 중심을 지나 반대편으로 이동하는 경로입니다.",
+            "prepare_gate_entry": "직접 통과 대신 다음 턴의 진입 위치를 확보하는 경로입니다.",
+            "goal_pole_preview": "골스틱 접촉 예상 경로입니다.",
+            "prepare_goal_entry": "골스틱 직선 경로 장애물을 피해 우회 진입 위치를 확보하는 경로입니다.",
+            "detour_plant_obstacle": "식물/암초 장애물을 피해 우회 안전 지점으로 이동하는 경로입니다.",
+        }
+        return _to_json(
+            {
+                "game_id": gid,
+                "turn_number": turn,
+                "player_id": "bot_m0609",
+                "recorded_at": doc.get("timestamp"),
+                "game_status": game.get("status"),
+                "strategy": geometry.get("strategy"),
+                "reason": reason,
+                "explanation": explanations.get(reason, "저장된 2D 기하 경로입니다."),
+                "requested_strategy": llm.get("requested_strategy"),
+                "target_gate_num": (doc.get("board_context") or {}).get("target_gate_num"),
+                "start_xy_mm": start,
+                "end_xy_mm": end,
+                "aim_deg": aim,
+                "power_percent": power,
+                "predicted_travel_dist_mm": distance,
+                "dispatch_status": dispatch_status,
+                "is_reach_valid": action.get("is_reach_valid"),
+            }
+        )
+
     def recommend_shot(self, game_id: Optional[str] = None, player_id: Optional[str] = None) -> str:
         db = self._get_db()
         if db is None:
@@ -243,6 +331,11 @@ class GateballToolRegistry:
         target_id = self._resolve_game_id(db, game_id)
         if not target_id:
             return _to_json({"error": "저장된 게임 데이터가 없습니다."})
+        game = db.get_game(target_id)
+        if game and game.get("game_mode") == "AI_SOLO":
+            if player_id not in (None, "bot_m0609"):
+                return _to_json({"error": "AI_SOLO 플레이어는 bot_m0609입니다."})
+            return self.get_strategy_preview(target_id)
         geom = self._compute_ball_to_next_gate(db, target_id, player_id or self.default_player_id)
         if "error" in geom:
             return _to_json(geom)
@@ -436,8 +529,22 @@ class GateballToolRegistry:
             {
                 "type": "function",
                 "function": {
+                    "name": "get_strategy_preview",
+                    "description": "AI_SOLO의 저장된 2D 경로, 전략 선택 이유, 각도/파워 및 발행 상태를 조회합니다.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "game_id": {"type": "string"},
+                            "turn_number": {"type": "integer", "minimum": 1},
+                        },
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
                     "name": "recommend_shot",
-                    "description": "다음 게이트 공략을 위한 기하 기반 추천 조준 각도(deg)와 타격 파워(%)를 계산합니다.",
+                    "description": "AI_SOLO에서는 저장된 기하 전략을 우선 조회하고, 다른 모드는 다음 게이트 공략을 위한 기하 기반 추천 조준 각도(deg)와 타격 파워(%)를 계산합니다.",
                     "parameters": {
                         "type": "object",
                         "properties": {
@@ -505,6 +612,7 @@ class GateballToolRegistry:
             "get_ai_decisions": self.get_ai_decisions,
             "get_robot_impact_stats": self.get_robot_impact_stats,
             "calculate_distance": self.calculate_distance,
+            "get_strategy_preview": self.get_strategy_preview,
             "recommend_shot": self.recommend_shot,
             "analyze_players": self.analyze_players,
             "analyze_shot_failure": self.analyze_shot_failure,

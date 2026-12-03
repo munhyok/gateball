@@ -1,1 +1,9 @@
-/home/ubuntu/gateball/cobot2_ws/src/doosan-robot2/dsr_msgs2/srv/GetDesiredPosj.srv
+#____________________________________________________________________________________________
+# get_desired_posj()  
+#____________________________________________________________________________________________
+# This service returns the current target joint angle.
+# It cannot be used in the movel, movec, movesx, moveb, move_spiral, or move_periodic service.
+
+---
+float64[6] pos               # joint pos(posj)  
+bool       success

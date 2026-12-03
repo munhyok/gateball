@@ -1,1 +1,10 @@
-/home/ubuntu/gateball/cobot2_ws/src/gateball_msgs/msg/GameState.msg
+string game_id
+string game_mode
+string status
+int32 turn_number
+string current_player_id
+string current_player_type
+int32 red_score
+int32 white_score
+int32 red_gate_progress
+int32 white_gate_progress

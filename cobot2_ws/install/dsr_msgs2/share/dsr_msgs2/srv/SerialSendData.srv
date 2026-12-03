@@ -1,1 +1,9 @@
-/home/ubuntu/gateball/cobot2_ws/src/doosan-robot2/dsr_msgs2/srv/SerialSendData.srv
+#____________________________________________________________________________________________
+# serial_send_data
+# send byte data to other device 
+# you can operate the real-robotiq gripper by modbus rtu
+#____________________________________________________________________________________________
+
+string data
+---
+bool success

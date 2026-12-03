@@ -1,1 +1,7 @@
-/home/ubuntu/gateball/cobot2_ws/src/doosan-robot2/dsr_msgs2/srv/GetDesiredVelj.srv
+#____________________________________________________________________________________________
+# get_desired_velj()  
+#____________________________________________________________________________________________
+
+---
+float64[6] joint_vel               # Target joint velocity 
+bool       success

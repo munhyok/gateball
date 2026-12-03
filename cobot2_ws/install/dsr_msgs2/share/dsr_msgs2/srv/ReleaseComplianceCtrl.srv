@@ -1,1 +1,6 @@
-/home/ubuntu/gateball/cobot2_ws/src/doosan-robot2/dsr_msgs2/srv/ReleaseComplianceCtrl.srv
+#____________________________________________________________________________________________
+# release_compliance_ctrl  
+#____________________________________________________________________________________________
+
+---
+bool       success 

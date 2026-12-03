@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import queue
 import threading
+import time
+from typing import Optional
 
 import rclpy
 from rclpy.callback_groups import ReentrantCallbackGroup
@@ -45,6 +47,11 @@ class GateballAgentNode(Node):
         self._stop_event = threading.Event()
         self._seq_counter = 0
         self._seq_lock = threading.Lock()
+        self._barge_lock = threading.RLock()
+        self._barge_token = ""
+        self._barge_until = 0.0
+        self._active_cancel: Optional[threading.Event] = None
+        self._ask_lock = threading.Lock()
 
         self.status_pub = self.create_publisher(AgentStatus, "/agent/status", 10)
 
@@ -96,10 +103,65 @@ class GateballAgentNode(Node):
             BriefingTask(priority=priority, seq=seq, source=source, text=text, game_id=game_id)
         )
 
+    def _drain_speech(self) -> None:
+        while True:
+            try:
+                self._speak_queue.get_nowait()
+                self._speak_queue.task_done()
+            except queue.Empty:
+                break
+
+    def _barge_active(self) -> bool:
+        """_barge_lock 내부에서 호출: 만료된 GUI Barge-in 세션을 안전하게 해제합니다."""
+        if self._barge_token and time.monotonic() >= self._barge_until:
+            self._drain_speech()
+            self._barge_token = ""
+        return bool(self._barge_token)
+
+    def _cancel_current_speech(self) -> None:
+        if self._active_cancel is not None:
+            self._active_cancel.set()
+        self._drain_speech()
+        self.tts.stop()
+
+    def _finish_barge(self, token: str) -> bool:
+        with self._barge_lock:
+            if token and token == self._barge_token:
+                self._drain_speech()
+                self._barge_token = ""
+                return True
+        return False
+
     def handle_ask(self, request: AskAgent.Request, response: AskAgent.Response) -> AskAgent.Response:
+        source = request.source.strip()
+        token = source[6:] if source.startswith("VOICE:") else ""
+        if not self._ask_lock.acquire(blocking=False):
+            self._finish_barge(token)
+            response.success = False
+            response.error_reason = "이전 질문을 처리 중입니다. 답변 후 다시 불러주세요."
+            return response
+        try:
+            return self._handle_ask_impl(request, response, token)
+        finally:
+            self._finish_barge(token)
+            self._ask_lock.release()
+
+    def _handle_ask_impl(
+        self,
+        request: AskAgent.Request,
+        response: AskAgent.Response,
+        token: str,
+    ) -> AskAgent.Response:
         user_text = request.user_text.strip()
         game_id = request.game_id.strip()
-        source = request.source.strip() or "TEXT"
+        source = "VOICE" if token else (request.source.strip() or "TEXT")
+        if token:
+            with self._barge_lock:
+                if not self._barge_active() or token != self._barge_token:
+                    response.success = False
+                    response.error_reason = "음성 질문 세션이 만료되었습니다. 다시 불러주세요."
+                    return response
+                self._barge_until = time.monotonic() + 120.0
 
         self.get_logger().info(f"[/agent/ask] source={source} game_id={game_id!r} text={user_text!r}")
         self.publish_status("THINKING", source, f"질문 처리 중: {user_text}", game_id)
@@ -110,7 +172,12 @@ class GateballAgentNode(Node):
             response.reply_text = reply
             response.error_reason = ""
             # 사용자 질문 답변은 우선순위 1로 즉시 발화
-            self._enqueue_speech(priority=1, source="USER_REPLY", text=reply, game_id=game_id)
+            with self._barge_lock:
+                if token:
+                    if self._finish_barge(token):
+                        self._enqueue_speech(priority=1, source="USER_REPLY", text=reply, game_id=game_id)
+                elif not self._barge_active():
+                    self._enqueue_speech(priority=1, source="USER_REPLY", text=reply, game_id=game_id)
         except Exception as exc:
             self.get_logger().error(f"RokeyAgent error: {exc}")
             response.success = False
@@ -130,38 +197,70 @@ class GateballAgentNode(Node):
     def handle_agent_command(self, msg: String) -> None:
         cmd = msg.data.strip().upper()
         self.get_logger().info(f"[/agent/command] {cmd}")
-        if cmd == "CANCEL_TTS":
-            while not self._speak_queue.empty():
-                try:
-                    self._speak_queue.get_nowait()
-                    self._speak_queue.task_done()
-                except queue.Empty:
-                    break
-            self.tts.stop()
-            self.publish_status("IDLE", "SYSTEM", "음성 안내를 중단했습니다.", "")
+        if cmd.startswith("BARGE_IN:"):
+            token = cmd[9:]
+            if len(token) != 32 or any(c not in "0123456789ABCDEF" for c in token):
+                return
+            with self._barge_lock:
+                self._barge_token = token
+                self._barge_until = time.monotonic() + 25.0
+                self._cancel_current_speech()
+                self.publish_status("IDLE", "BARGE_ACK", token, "")
+        elif cmd.startswith("BARGE_END:"):
+            self._finish_barge(cmd[10:])
+        elif cmd == "CANCEL_TTS":
+            with self._barge_lock:
+                self._cancel_current_speech()
+                self.publish_status("IDLE", "SYSTEM", "음성 안내를 중단했습니다.", "")
         elif cmd == "RESET_MEMORY":
             self.agent.conversation.reset()
             self.publish_status("IDLE", "SYSTEM", "대화 문맥을 초기화했습니다.", "")
 
     def _run_tts_worker(self) -> None:
         while not self._stop_event.is_set():
-            try:
-                task: BriefingTask = self._speak_queue.get(timeout=0.2)
-            except queue.Empty:
+            task = None
+            cancel = None
+            with self._barge_lock:
+                if self._barge_active():
+                    self._drain_speech()
+                else:
+                    try:
+                        task = self._speak_queue.get_nowait()
+                    except queue.Empty:
+                        pass
+                if task is not None:
+                    cancel = threading.Event()
+                    self._active_cancel = cancel
+
+            if task is None:
+                self._stop_event.wait(0.05)
                 continue
 
-            if task is None or task.source == "__STOP__" or self._stop_event.is_set():
+            if task.source == "__STOP__" or self._stop_event.is_set():
                 self._speak_queue.task_done()
                 break
 
             try:
-                self.publish_status("SPEAKING", task.source, task.text, task.game_id)
+                with self._barge_lock:
+                    if cancel.is_set() or self._barge_active():
+                        continue
+                    self.publish_status("SPEAKING", task.source, task.text, task.game_id)
                 if self.enable_tts:
-                    self.tts.speak(task.text)
+                    self.tts.speak(task.text, cancel_event=cancel)
+            except Exception as exc:
+                self.get_logger().warning(f"TTS task failed: {type(exc).__name__}")
             finally:
                 self._speak_queue.task_done()
-                if not self._stop_event.is_set() and rclpy.ok() and self._speak_queue.empty():
-                    self.publish_status("IDLE", task.source, task.text, task.game_id)
+                with self._barge_lock:
+                    if self._active_cancel is cancel:
+                        self._active_cancel = None
+                    if (
+                        not self._barge_active()
+                        and not self._stop_event.is_set()
+                        and rclpy.ok()
+                        and self._speak_queue.empty()
+                    ):
+                        self.publish_status("IDLE", task.source, task.text, task.game_id)
 
     def shutdown(self) -> None:
         self._stop_event.set()

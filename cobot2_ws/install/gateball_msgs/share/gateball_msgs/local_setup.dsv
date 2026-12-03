@@ -1,1 +1,4 @@
-/home/ubuntu/gateball/cobot2_ws/build/gateball_msgs/ament_cmake_environment_hooks/local_setup.dsv
+source;share/gateball_msgs/environment/ament_prefix_path.sh
+source;share/gateball_msgs/environment/library_path.sh
+source;share/gateball_msgs/environment/path.sh
+source;share/gateball_msgs/environment/pythonpath.sh

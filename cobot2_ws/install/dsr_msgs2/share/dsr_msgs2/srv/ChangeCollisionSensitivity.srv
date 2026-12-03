@@ -1,1 +1,7 @@
-/home/ubuntu/gateball/cobot2_ws/src/doosan-robot2/dsr_msgs2/srv/ChangeCollisionSensitivity.srv
+#____________________________________________________________________________________________
+# change_collision_sensitivity
+#____________________________________________________________________________________________
+
+int8 sensitivity   # 0 ~ 100 
+---
+bool success

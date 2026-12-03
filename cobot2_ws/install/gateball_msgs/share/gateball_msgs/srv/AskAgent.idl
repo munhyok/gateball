@@ -1,1 +1,23 @@
-/home/ubuntu/gateball/cobot2_ws/build/gateball_msgs/rosidl_adapter/gateball_msgs/srv/AskAgent.idl
+// generated from rosidl_adapter/resource/srv.idl.em
+// with input from gateball_msgs/srv/AskAgent.srv
+// generated code does not contain a copyright notice
+
+
+module gateball_msgs {
+  module srv {
+    struct AskAgent_Request {
+      string user_text;
+
+      string game_id;
+
+      string source;
+    };
+    struct AskAgent_Response {
+      boolean success;
+
+      string reply_text;
+
+      string error_reason;
+    };
+  };
+};

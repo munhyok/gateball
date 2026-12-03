@@ -1,1 +1,10 @@
-/home/ubuntu/gateball/cobot2_ws/src/doosan-robot2/dsr_msgs2/action/MovejH2r.action
+# Goal
+float64[6] target_pos
+float64[6] target_vel
+float64[6] target_acc
+---
+# Result
+bool success
+---
+# Feedback
+float64[6] pos

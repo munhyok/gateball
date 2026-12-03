@@ -1,1 +1,18 @@
-/home/ubuntu/gateball/cobot2_ws/build/gateball_msgs/rosidl_adapter/gateball_msgs/msg/AgentStatus.idl
+// generated from rosidl_adapter/resource/msg.idl.em
+// with input from gateball_msgs/msg/AgentStatus.msg
+// generated code does not contain a copyright notice
+
+
+module gateball_msgs {
+  module msg {
+    struct AgentStatus {
+      string state;
+
+      string source;
+
+      string text;
+
+      string game_id;
+    };
+  };
+};

@@ -1,1 +1,8 @@
-/home/ubuntu/gateball/cobot2_ws/src/doosan-robot2/dsr_msgs2/msg/SpeedlStream.msg
+#____________________________________________________________________________________________
+# speedl
+# 
+#____________________________________________________________________________________________
+
+float64[6] vel               # velocity
+float64[2] acc               # acceleration
+float64    time              # time

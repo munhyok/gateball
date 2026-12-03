@@ -1,0 +1,3 @@
+GATEBALL_ALLOW_SOLO_MOTION=true ros2 launch gateball_core nodes.launch.py
+
+ros2 launch gateball_gui gui.launch.py

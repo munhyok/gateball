@@ -1,1 +1,12 @@
-/home/ubuntu/gateball/cobot2_ws/src/doosan-robot2/dsr_msgs2/srv/GetRobotMode.srv
+#____________________________________________________________________________________________
+# get_robot_mode
+# Return to current robot-mode
+# 0 : ROBOT_MODE_MANUAL
+# 1 : ROBOT_MODE_AUTONOMOUS
+# 2 : ROBOT_MODE_MEASURE
+# drfl.GetRobotMode()
+#____________________________________________________________________________________________
+
+---
+int8 robot_mode
+bool        success

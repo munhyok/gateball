@@ -1,1 +1,9 @@
-/home/ubuntu/gateball/cobot2_ws/src/doosan-robot2/dsr_msgs2/srv/GetSolutionSpace.srv
+#____________________________________________________________________________________________
+# get_solution_space(pos)  
+#____________________________________________________________________________________________
+# This service obtains the solution space value.
+
+float64[6] pos               # joint angle list [degree] 
+---
+int8       sol_space         # solution space : 0 ~ 7
+bool       success

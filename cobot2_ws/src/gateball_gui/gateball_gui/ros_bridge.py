@@ -14,7 +14,7 @@ from PyQt5.QtCore import QThread, pyqtSignal
 from rclpy.executors import SingleThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
-from sensor_msgs.msg import Image
+from sensor_msgs.msg import CameraInfo, Image
 from std_msgs.msg import Bool, Float32, String
 
 from gateball_msgs.msg import AgentStatus, FieldScan, GameState, ShotCommand
@@ -27,19 +27,21 @@ class RosBridgeThread(QThread):
     agent_status_received = pyqtSignal(str, str, str, str)
     agent_reply_received = pyqtSignal(bool, str, str)
     game_state_received = pyqtSignal(dict)
+    game_event_received = pyqtSignal(dict)
     field_scan_received = pyqtSignal(dict)
     shot_command_received = pyqtSignal(str, str, float, float)  # sender, player_id, aim_deg, power_percent
     robot_status_received = pyqtSignal(str, str)  # state, message
-    robot_aim_received = pyqtSignal(float, float, bool)  # rz_deg, aim_deg, jogging
+    robot_aim_received = pyqtSignal(float, float, bool, bool)  # rz_deg, aim_deg, jogging, aligned
     gesture_warning_received = pyqtSignal(str)
     singularity_alert_received = pyqtSignal(str)
     robot_busy_received = pyqtSignal(bool)
     ros_error = pyqtSignal(str)
 
-    def __init__(self, parent=None, depth_callback=None) -> None:
+    def __init__(self, parent=None, depth_callback=None, cam_info_callback=None) -> None:
         super().__init__(parent)
         self._stop_event = threading.Event()
         self._depth_callback = depth_callback
+        self._cam_info_callback = cam_info_callback
         self._node: Node | None = None
         self._executor: SingleThreadedExecutor | None = None
         self._depth_node: Node | None = None
@@ -88,6 +90,12 @@ class RosBridgeThread(QThread):
             10,
         )
         self._node.create_subscription(
+            String,
+            "/game/event",
+            self._on_game_event,
+            10,
+        )
+        self._node.create_subscription(
             FieldScan,
             "/vision/field_scan",
             self._on_field_scan,
@@ -129,7 +137,7 @@ class RosBridgeThread(QThread):
             self._on_robot_busy,
             10,
         )
-        if self._depth_callback is not None:
+        if self._depth_callback is not None or self._cam_info_callback is not None:
             self._start_depth_thread()
 
         try:
@@ -149,20 +157,35 @@ class RosBridgeThread(QThread):
         self._depth_node = rclpy.create_node("gateball_gui_depth_node")
         self._depth_executor = SingleThreadedExecutor()
         self._depth_executor.add_node(self._depth_node)
-        for d_topic in (
-            "/camera/camera/depth/image_rect_raw",
-            "/camera/depth/image_rect_raw",
-            "/camera/camera/aligned_depth_to_color/image_raw",
-            "/camera/aligned_depth_to_color/image_raw",
-            "/camera/camera/depth/image_raw",
-            "/camera/depth/image_raw",
-        ):
-            self._depth_node.create_subscription(
-                Image,
-                d_topic,
-                lambda msg, t=d_topic: self._depth_callback(msg, t),
-                qos_profile_sensor_data,
-            )
+        if self._depth_callback is not None:
+            for d_topic in (
+                "/camera/camera/depth/image_rect_raw",
+                "/camera/depth/image_rect_raw",
+                "/camera/camera/aligned_depth_to_color/image_raw",
+                "/camera/aligned_depth_to_color/image_raw",
+                "/camera/camera/depth/image_raw",
+                "/camera/depth/image_raw",
+            ):
+                self._depth_node.create_subscription(
+                    Image,
+                    d_topic,
+                    lambda msg, t=d_topic: self._depth_callback(msg, t),
+                    qos_profile_sensor_data,
+                )
+        if self._cam_info_callback is not None:
+            for info_topic in (
+                "/camera/camera/depth/camera_info",
+                "/camera/depth/camera_info",
+                "/camera/camera/aligned_depth_to_color/camera_info",
+                "/camera/aligned_depth_to_color/camera_info",
+            ):
+                prefix = info_topic.rsplit("/", 1)[0]
+                self._depth_node.create_subscription(
+                    CameraInfo,
+                    info_topic,
+                    lambda msg, p=prefix: self._cam_info_callback(msg, p),
+                    qos_profile_sensor_data,
+                )
 
         def _spin_depth() -> None:
             try:
@@ -214,6 +237,7 @@ class RosBridgeThread(QThread):
                 float(data.get("rz_deg", 0.0)),
                 float(data.get("aim_deg", 0.0)),
                 bool(data.get("jogging", False)),
+                bool(data.get("aligned", False)),
             )
         except Exception:
             pass
@@ -228,6 +252,14 @@ class RosBridgeThread(QThread):
 
     def _on_robot_busy(self, msg: Bool) -> None:
         self.robot_busy_received.emit(bool(msg.data))
+
+    def _on_game_event(self, msg: String) -> None:
+        try:
+            data = json.loads(msg.data or "{}")
+            if isinstance(data, dict):
+                self.game_event_received.emit(data)
+        except Exception:
+            pass
 
     def _on_game_state(self, msg: GameState) -> None:
         payload: Dict[str, Any] = {
@@ -274,10 +306,14 @@ class RosBridgeThread(QThread):
     def ask_agent(self, user_text: str, game_id: str = "", source: str = "TEXT") -> None:
         """비동기로 /agent/ask 서비스를 호출합니다."""
         if self._ask_client is None:
+            if source.startswith("VOICE:"):
+                self.send_agent_command("BARGE_END:" + source[6:])
             self.ros_error.emit("ROS 브리지가 아직 초기화되지 않았습니다.")
             return
         if not self._ask_client.service_is_ready():
             if not self._ask_client.wait_for_service(timeout_sec=0.5):
+                if source.startswith("VOICE:"):
+                    self.send_agent_command("BARGE_END:" + source[6:])
                 self.ros_error.emit("/agent/ask 서비스(gateball_agent)가 실행 중이 아닙니다.")
                 return
 
@@ -286,8 +322,23 @@ class RosBridgeThread(QThread):
         req.game_id = game_id
         req.source = source
 
-        future = self._ask_client.call_async(req)
-        future.add_done_callback(self._on_ask_done)
+        try:
+            future = self._ask_client.call_async(req)
+        except Exception as exc:
+            if source.startswith("VOICE:"):
+                self.send_agent_command("BARGE_END:" + source[6:])
+            self.ros_error.emit(str(exc))
+            return
+
+        def _done(fut) -> None:
+            if source.startswith("VOICE:"):
+                try:
+                    fut.result()
+                except Exception:
+                    self.send_agent_command("BARGE_END:" + source[6:])
+            self._on_ask_done(fut)
+
+        future.add_done_callback(_done)
 
     def _on_ask_done(self, future) -> None:
         try:
@@ -428,6 +479,22 @@ class RosBridgeThread(QThread):
             msg = String()
             msg.data = json.dumps(payload, ensure_ascii=False)
             self._align_pub.publish(msg)
+
+    def has_align_subscriber(self) -> bool:
+        if self._align_pub is None or not rclpy.ok():
+            return False
+        try:
+            return int(self._align_pub.get_subscription_count()) > 0
+        except Exception:
+            return False
+
+    def has_shot_subscriber(self) -> bool:
+        if self._shot_pub is None or not rclpy.ok():
+            return False
+        try:
+            return int(self._shot_pub.get_subscription_count()) > 0
+        except Exception:
+            return False
 
     def publish_terrain_scan_pose_request(self) -> None:
         if self._align_pub is not None and rclpy.ok():

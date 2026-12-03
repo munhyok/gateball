@@ -1,1 +1,7 @@
-/home/ubuntu/gateball/cobot2_ws/src/doosan-robot2/dsr_msgs2/srv/DrlPause.srv
+#____________________________________________________________________________________________
+# drl_script_pause  
+# This service is used to stop the currently executing DRL program from the robot controller.
+#____________________________________________________________________________________________
+
+---
+bool success

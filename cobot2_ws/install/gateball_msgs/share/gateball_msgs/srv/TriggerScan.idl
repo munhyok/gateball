@@ -1,1 +1,21 @@
-/home/ubuntu/gateball/cobot2_ws/build/gateball_msgs/rosidl_adapter/gateball_msgs/srv/TriggerScan.idl
+// generated from rosidl_adapter/resource/srv.idl.em
+// with input from gateball_msgs/srv/TriggerScan.srv
+// generated code does not contain a copyright notice
+
+
+module gateball_msgs {
+  module srv {
+    struct TriggerScan_Request {
+      string game_id;
+
+      string scan_trigger;
+    };
+    struct TriggerScan_Response {
+      boolean success;
+
+      string scan_id;
+
+      string message;
+    };
+  };
+};

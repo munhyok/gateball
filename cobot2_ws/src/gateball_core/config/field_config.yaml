@@ -32,20 +32,22 @@ robot_calibration:
     - [-225.0, -225.0]
   # M0609 베이스 4모서리 실측 [P4(좌상), P3(우상), P2(우하), P1(좌하)] (base_mm)
   base_corners_mm:
-    - [203.49, -216.76]
-    - [210.63, 217.45]
-    - [654.66, 214.10]
-    - [645.10, -229.60]
-  # TCP 설정 (motion.py 반영: 지형 스캔 포함 전 구간 채 끝 Z=238.0mm gateball_tcp 고정)
+    - [223.28, -232.04]
+    - [219.40, 206.24]
+    - [669.65, 211.23]
+    - [662.97, -235.19]
+  # TCP 설정 (Tool Base = 플랜지 기준 [0, 0, 0], 채 길이 238.0mm 별도 안전 반영)
   use_gateball_tcp: true
-  tcp_name: "gateball_tcp"
-  tcp_pose: [0.0, 0.0, 238.0, 0.0, 0.0, 0.0]
-  # 빈 바닥 기준 말렛 타격 Z 및 안전/리프트 높이 (motion.py DEFAULT_Z=60mm, MIN_SAFE_TCP_Z=15mm 기준 15mm 하강)
-  z_floor_base_mm: 60.0
+  tcp_name: "tool_base_tcp"
+  tcp_pose: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+  mallet_length_mm: 238.0
+  # 플랜지(Tool Base) 기준 말렛 타격 Z 및 안전/리프트 높이 (test_12_02_motion.py 실물 기준)
+  use_depth_surface_z: false
+  z_floor_base_mm: 335.0
   z_safe_clearance_mm: 80.0
-  z_min_limit_mm: 15.0
+  z_min_limit_mm: 250.0
   z_surface_max_mm: 80.0
-  lift_z_mm: 400.0
+  lift_z_mm: 550.0
   post_swing_wait_sec: 3.0
   home_joint: [0.0, 0.0, 90.0, 0.0, 90.0, 0.0]
   # 공 중심 기준 뒤쪽 정렬 오프셋 및 말렛 TCP 오프셋
@@ -56,19 +58,24 @@ robot_calibration:
   base_ry_deg: 180.0
   base_rz_zero_deg: 0.0
   rz_sign: -1.0
-  # DR_TOOL 상대 3단계 직선 스윙 파라미터 (후퇴 -> Z하강 -> 전진 타격)
+  # DR_TOOL 상대 3단계 5단계-묶음 Ry 진자 스윙 파라미터 (백스윙 -> Z하강 -> Ry 회전 타격)
   swing_dir_sign: -1.0
   swing_back_mm: 30.0
-  swing_down_z_mm: 15.0
-  swing_through_mm: 1.0
+  swing_down_z_mm: 10.0
+  swing_through_mm: 30.0
   swing_x_sign: -1.0
+  input_swing_min_deg: 15.6
+  input_swing_max_deg: 35.0
+  max_swing_ry_deg: 12.0
+  swing_level_steps: 5
+  swing_ry_sign: -1.0
   tool_down_z_sign: 1.0
   rz_limit_deg: 45.0
-  min_swing_deg: 15.0
+  min_swing_deg: 15.6
   max_swing_deg: 35.0
   # 타격/초기 대기 포즈 및 지형 스캔 고정 포즈 [x, y, z, rx, ry, rz]
-  park_posx: [350.0, 0.0, 400.0, 0.0, 180.0, 0.0]
-  terrain_scan_posx: [322.55, 45.69, 383.27, 18.18, 180.00, 109.02]
+  park_posx: [350.0, 0.0, 550.0, 0.0, 180.0, 0.0]
+  terrain_scan_posx: [322.55, 45.69, 655.59, 20.32, 180.00, 109.02]
   min_reach_mm: 180.0
   max_reach_mm: 820.0
   expanded_safe_margin_mm: 120.0

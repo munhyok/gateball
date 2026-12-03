@@ -44,6 +44,18 @@ class InputCameraMixin:
         elif etype == QEvent.WindowDeactivate:
             self._held_actions.clear()
 
+        elif (
+            self.stack.currentWidget() is getattr(self, "setup_page", None)
+            and QApplication.activeModalWidget() is None
+            and getattr(self, "setup_wizard_step", "") in ("cam1_corners", "depth_corners", "cam2_corners")
+            and etype in (QEvent.ShortcutOverride, QEvent.KeyPress)
+        ):
+            if hasattr(self, "_handle_setup_corner_key") and self._handle_setup_corner_key(
+                event, dry_check=(etype == QEvent.ShortcutOverride)
+            ):
+                event.accept()
+                return True
+
         # 핵심 버그 수정: QApplication.activeModalWidget() 으로 호출해야 크래시가 나지 않음!
         elif self.stack.currentWidget() is getattr(self, "play_page", None) and QApplication.activeModalWidget() is None:
             # 마우스 휠로 타격 시점 언제든 확대/축소 가능!

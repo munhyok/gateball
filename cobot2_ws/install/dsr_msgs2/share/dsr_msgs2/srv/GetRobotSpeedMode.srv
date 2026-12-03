@@ -1,1 +1,8 @@
-/home/ubuntu/gateball/cobot2_ws/src/doosan-robot2/dsr_msgs2/srv/GetRobotSpeedMode.srv
+#____________________________________________________________________________________________
+# get_robot_speed_mode
+#____________________________________________________________________________________________
+
+---
+int8 speed_mode # 0 : SPEED_NORMAL_MODE
+                # 1 : SPEED_REDUCED_MODE
+bool        success   

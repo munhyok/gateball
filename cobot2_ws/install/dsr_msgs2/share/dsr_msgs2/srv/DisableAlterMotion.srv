@@ -1,1 +1,7 @@
-/home/ubuntu/gateball/cobot2_ws/src/doosan-robot2/dsr_msgs2/srv/DisableAlterMotion.srv
+#____________________________________________________________________________________________
+# disable_alter_motion  
+# deactivates alter motion
+#____________________________________________________________________________________________
+
+---
+bool success

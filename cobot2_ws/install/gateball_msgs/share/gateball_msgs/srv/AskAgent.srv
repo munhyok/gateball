@@ -1,1 +1,7 @@
-/home/ubuntu/gateball/cobot2_ws/src/gateball_msgs/srv/AskAgent.srv
+string user_text
+string game_id
+string source
+---
+bool success
+string reply_text
+string error_reason

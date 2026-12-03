@@ -1,1 +1,10 @@
-/home/ubuntu/gateball/cobot2_ws/src/doosan-robot2/dsr_moveit2/dsr_moveit_config_r100_m1509/config/pilz_industrial_motion_planner_planning.yaml
+planning_plugins: 
+ - pilz_industrial_motion_planner/CommandPlanner
+request_adapters:
+  - default_planning_request_adapters/ValidateWorkspaceBounds
+  - default_planning_request_adapters/CheckStartStateBounds
+  - default_planning_request_adapters/CheckStartStateCollision
+default_planner_config: PTP
+capabilities: >-
+    pilz_industrial_motion_planner/MoveGroupSequenceAction
+    pilz_industrial_motion_planner/MoveGroupSequenceService
