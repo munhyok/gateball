@@ -127,6 +127,13 @@ def create_sim_window(game_module: Any, base_window_cls: Optional[type] = None):
         def _rescan_field_from_cameras(self, *args, **kwargs) -> bool:
             return False
 
+        def _prepare_sim_scene(self) -> None:
+            gameqt_root = Path(getattr(self, "jsons_dir", "")).parent
+            gates, pole = _load_saved_gates(gameqt_root)
+            self._sim_map = (DEFAULT_SIM_BALL, gates, pole)
+            plants_path = gameqt_root / "jsons" / "locked_plants.json"
+            self._sim_plants = load_plants(str(plants_path)) if plants_path.is_file() else []
+
         def enter_game_setup_page(self, *args) -> None:
             if getattr(self, "game_mode", "PRACTICE") != "AI_SOLO":
                 QMessageBox.information(
@@ -135,11 +142,7 @@ def create_sim_window(game_module: Any, base_window_cls: Optional[type] = None):
                     "PC 시뮬레이션 모드(--mode sim)는 AI SOLO 자동 경기 전용입니다.\n로비에서 AI SOLO를 선택해 주세요.",
                 )
                 return
-            gameqt_root = Path(getattr(self, "jsons_dir", "")).parent
-            gates, pole = _load_saved_gates(gameqt_root)
-            self._sim_map = (DEFAULT_SIM_BALL, gates, pole)
-            plants_path = gameqt_root / "jsons" / "locked_plants.json"
-            self._sim_plants = load_plants(str(plants_path)) if plants_path.is_file() else []
+            self._prepare_sim_scene()
             if (
                 QMessageBox.question(
                     self,
@@ -151,6 +154,31 @@ def create_sim_window(game_module: Any, base_window_cls: Optional[type] = None):
                 == QMessageBox.Yes
             ):
                 self.enter_game_play_page()
+
+        def _start_game_from_voice(
+            self,
+            mode: str = "AI_SOLO",
+            difficulty: str = "NORMAL",
+            first_turn: str = "HUMAN",
+            quick_start: bool = False,
+        ) -> bool:
+            if getattr(self, "_is_closing", False) or getattr(self, "_is_transitioning", False):
+                return False
+            if (
+                hasattr(self, "stack")
+                and hasattr(self, "play_page")
+                and self.stack.currentWidget() is self.play_page
+                and getattr(self, "turn_phase", "") != "GAME_CLEAR"
+            ):
+                if hasattr(self, "rokey_dashboard"):
+                    self.rokey_dashboard.append_log("ROKEY 제어", "이미 PC 시뮬레이션이 진행 중입니다.")
+                return False
+            self.game_mode = "AI_SOLO"
+            self._prepare_sim_scene()
+            self.enter_game_play_page()
+            if hasattr(self, "rokey_dashboard"):
+                self.rokey_dashboard.append_log("ROKEY 제어", "음성 명령으로 AI SOLO PC 시뮬레이션을 시작했습니다.")
+            return True
 
         def enter_game_play_page(self) -> bool:
             self.reset_game_progress()

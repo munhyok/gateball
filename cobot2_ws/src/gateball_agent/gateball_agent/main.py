@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import json
+import os
 import queue
 import threading
 import time
-from typing import Optional
+from typing import Any, Dict, Optional
 
 import rclpy
 from rclpy.callback_groups import ReentrantCallbackGroup
@@ -30,18 +32,25 @@ class GateballAgentNode(Node):
         self.declare_parameter("model", "gpt-4o")
         self.declare_parameter("enable_tts", True)
         self.declare_parameter("tts_voice", "ko-KR-SunHiNeural")
+        self.declare_parameter("tts_volume", -1)
         self.declare_parameter("idle_timeout_sec", 10.0)
 
         model = self.get_parameter("model").get_parameter_value().string_value
         self.enable_tts = self.get_parameter("enable_tts").get_parameter_value().bool_value
         tts_voice = self.get_parameter("tts_voice").get_parameter_value().string_value
+        param_tts_vol = self.get_parameter("tts_volume").get_parameter_value().integer_value
+        init_tts_vol = param_tts_vol if param_tts_vol >= 0 else self._load_saved_tts_volume(default=85)
         idle_timeout = self.get_parameter("idle_timeout_sec").get_parameter_value().double_value
 
         self.cb_group = ReentrantCallbackGroup()
 
-        self.agent = RokeyAgent(model=model, idle_timeout_sec=idle_timeout)
+        self.agent = RokeyAgent(
+            model=model,
+            idle_timeout_sec=idle_timeout,
+            on_ui_command=self.publish_ui_command,
+        )
         self.event_manager = EventBriefingManager()
-        self.tts = TTSManager(voice=tts_voice)
+        self.tts = TTSManager(voice=tts_voice, volume=init_tts_vol)
 
         self._speak_queue: queue.PriorityQueue = queue.PriorityQueue()
         self._stop_event = threading.Event()
@@ -54,6 +63,7 @@ class GateballAgentNode(Node):
         self._ask_lock = threading.Lock()
 
         self.status_pub = self.create_publisher(AgentStatus, "/agent/status", 10)
+        self.ui_cmd_pub = self.create_publisher(String, "/agent/ui_command", 10)
 
         self.ask_srv = self.create_service(
             AskAgent,
@@ -80,7 +90,39 @@ class GateballAgentNode(Node):
         self._tts_worker.start()
 
         self.publish_status("IDLE", "SYSTEM", "로키 AI 에이전트가 준비되었습니다.", "")
-        self.get_logger().info("GateballAgentNode initialized (/agent/ask, /game/event, /agent/status).")
+        self.get_logger().info(
+            "GateballAgentNode initialized (/agent/ask, /game/event, /agent/status, /agent/ui_command)."
+        )
+
+    @staticmethod
+    def _load_saved_tts_volume(default: int = 85) -> int:
+        candidates = [
+            "/home/ubuntu/gateball/gameqt/jsons/game_settings.json",
+            os.path.join(os.getcwd(), "gameqt", "jsons", "game_settings.json"),
+        ]
+        for path in candidates:
+            if os.path.isfile(path):
+                try:
+                    with open(path, "r", encoding="utf-8") as f:
+                        data = json.load(f)
+                    if "tts_volume" in data:
+                        return max(0, min(100, int(data["tts_volume"])))
+                except Exception:
+                    pass
+        return default
+
+    def publish_ui_command(self, action: str, payload: Optional[Dict[str, Any]] = None) -> None:
+        if self._stop_event.is_set() or not rclpy.ok():
+            return
+        body: Dict[str, Any] = {"action": str(action or "").strip().upper()}
+        if isinstance(payload, dict):
+            body.update(payload)
+        msg = String()
+        msg.data = json.dumps(body, ensure_ascii=False)
+        try:
+            self.ui_cmd_pub.publish(msg)
+        except Exception as exc:
+            self.get_logger().warning(f"Failed to publish /agent/ui_command: {exc}")
 
     def publish_status(self, state: str, source: str, text: str, game_id: str = "") -> None:
         if self._stop_event.is_set() or not rclpy.ok():
@@ -215,6 +257,13 @@ class GateballAgentNode(Node):
         elif cmd == "RESET_MEMORY":
             self.agent.conversation.reset()
             self.publish_status("IDLE", "SYSTEM", "대화 문맥을 초기화했습니다.", "")
+        elif cmd.startswith("TTS_VOLUME:"):
+            try:
+                vol = max(0, min(100, int(float(cmd.split(":", 1)[1].strip()))))
+            except ValueError:
+                return
+            self.tts.set_volume(vol)
+            self.get_logger().info(f"[/agent/command] TTS volume -> {vol}%")
 
     def _run_tts_worker(self) -> None:
         while not self._stop_event.is_set():
@@ -251,6 +300,8 @@ class GateballAgentNode(Node):
                 self.get_logger().warning(f"TTS task failed: {type(exc).__name__}")
             finally:
                 self._speak_queue.task_done()
+                if task.source == "USER_REPLY" and not cancel.is_set():
+                    self.agent.conversation.touch()
                 with self._barge_lock:
                     if self._active_cancel is cancel:
                         self._active_cancel = None

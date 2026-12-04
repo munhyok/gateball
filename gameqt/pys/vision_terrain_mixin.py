@@ -332,7 +332,7 @@ class VisionTerrainMixin:
         pole_m = cv2.inRange(hsv, np.array([20, 100, 75]), np.array([38, 255, 255]))
         not_grass = cv2.bitwise_not(grass_m)
 
-        pink_m = cv2.bitwise_and(cv2.inRange(hsv, np.array([145, 65, 50]), np.array([169, 255, 255])), not_grass)
+        pink_m = cv2.bitwise_and(cv2.inRange(hsv, np.array([147, 65, 50]), np.array([169, 255, 255])), not_grass)
         orange_m = cv2.bitwise_and(
             cv2.inRange(hsv, np.array([8, 65, 70]), np.array([36, 255, 255])),
             cv2.bitwise_and(not_grass, cv2.bitwise_not(pole_m)),
@@ -342,7 +342,7 @@ class VisionTerrainMixin:
             | cv2.inRange(hsv, np.array([165, 60, 50]), np.array([179, 255, 255]))
         )
         red_m = cv2.bitwise_and(red_raw, cv2.bitwise_and(not_grass, cv2.bitwise_not(pink_m)))
-        blue_m = cv2.bitwise_and(cv2.inRange(hsv, np.array([100, 65, 55]), np.array([136, 255, 255])), not_grass)
+        blue_m = cv2.bitwise_and(cv2.inRange(hsv, np.array([100, 65, 55]), np.array([125, 255, 255])), not_grass)
 
         def _pick_gate_uv(m_img):
             m_clean = cv2.morphologyEx(m_img, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8), iterations=1)
@@ -413,7 +413,7 @@ class VisionTerrainMixin:
             return np.roll(quad4, -best_shift, axis=0)
         return quad4
 
-    def _ensure_cam2_pts2_aligned_with_gates(self, bgr2: np.ndarray, force: bool = False) -> bool:
+    def _ensure_cam2_pts2_aligned_with_gates(self, bgr2: np.ndarray, force: bool = False, save_disk: bool = True) -> bool:
         """저장된 pts2가 게이트 배치와 90°/180° 어긋난 경우 자동 회전 보정 (H_cam2_to_mm 미보정 시)."""
         if not force and getattr(self, "_cam2_pts2_auto_aligned", False):
             return False
@@ -434,7 +434,12 @@ class VisionTerrainMixin:
             return False
 
         self.pts2 = aligned.tolist()
-        if hasattr(self, "corners2_path") and self.corners2_path:
+        if (
+            save_disk
+            and not bool(getattr(self, "_calibration_commit_pending", False))
+            and hasattr(self, "corners2_path")
+            and self.corners2_path
+        ):
             try:
                 np.save(self.corners2_path, np.array(self.pts2, dtype=np.float32))
             except Exception:
@@ -1094,8 +1099,8 @@ class VisionTerrainMixin:
                 cv2.fillPoly(g1_cut, [np.round(gates_boxes[1]).astype(np.int32)], 255)
                 g1_cut = cv2.dilate(g1_cut, k_gate, iterations=1)
 
-            pink_hsv = cv2.inRange(hsv, np.array([138, 35, 85]), np.array([164, 255, 255]))
-            pink_lab = cv2.inRange(lab, np.array([90, 144, 80]), np.array([238, 205, 130]))
+            pink_hsv = cv2.inRange(hsv, np.array([147, 35, 85]), np.array([169, 255, 255]))
+            pink_lab = cv2.inRange(lab, np.array([90, 144, 90]), np.array([238, 205, 130]))
             pink_mask = cv2.bitwise_and(
                 pink_hsv | pink_lab,
                 cv2.bitwise_not(grass_mask | pole_cut | g1_cut),
@@ -1114,7 +1119,7 @@ class VisionTerrainMixin:
             _smooth_and_store(2, g2_res)
 
             blue_mask = cv2.bitwise_and(
-                cv2.inRange(hsv, np.array([88, 45, 55]), np.array([136, 255, 255])),
+                cv2.inRange(hsv, np.array([88, 45, 55]), np.array([125, 255, 255])),
                 cv2.bitwise_not(grass_mask | pole_cut),
             )
             blue_mask[:border, :] = blue_mask[-border:, :] = blue_mask[:, :border] = blue_mask[:, -border:] = 0
@@ -1345,12 +1350,28 @@ class VisionTerrainMixin:
         is_cam2_call: bool,
         track_gates: bool,
     ):
-        """AI 대결 모드용 주황공(AI) 검출 (2번 게이트·골스틱·흰공 제외)"""
+        """AI 대결 모드용 AI 공(기본 보라색, 선택 시 주황/하늘 지원) 검출 (게이트·골스틱·흰공 제외)"""
         k_small = np.ones((3, 3), np.uint8)
         border = 6
-        orange_hsv = cv2.inRange(hsv, np.array([3, 95, 85]), np.array([22, 255, 255]))
-        orange_lab = cv2.inRange(lab, np.array([65, 138, 135]), np.array([245, 210, 220]))
-        orange_mask = cv2.bitwise_and(orange_hsv & orange_lab, cv2.bitwise_not(grass_mask))
+        color_mode = str(getattr(self, "cam2_ai_color_mode", "PURPLE") or "PURPLE").strip().upper()
+        if color_mode in ("BOTH", "PURPLE_CYAN", "TEST_BOTH", "TEST_3", "COMPARE3", "ALL_TEST", "ALL"):
+            color_mode = "PURPLE"
+        if color_mode == "ORANGE":
+            c_hsv = cv2.inRange(hsv, np.array([3, 95, 85]), np.array([22, 255, 255]))
+            c_lab = cv2.inRange(lab, np.array([65, 138, 135]), np.array([245, 210, 220]))
+            orange_mask = cv2.bitwise_and(c_hsv & c_lab, cv2.bitwise_not(grass_mask))
+        elif color_mode == "CYAN":
+            c_hsv = cv2.inRange(hsv, np.array([90, 75, 130]), np.array([104, 255, 255]))
+            c_lab = cv2.inRange(lab, np.array([120, 85, 65]), np.array([250, 126, 118]))
+            orange_mask = c_hsv & c_lab
+        elif color_mode == "BROWN":
+            c_hsv = cv2.inRange(hsv, np.array([4, 55, 35]), np.array([24, 220, 175]))
+            c_lab = cv2.inRange(lab, np.array([35, 132, 136]), np.array([180, 185, 185]))
+            orange_mask = cv2.bitwise_and(c_hsv & c_lab, cv2.bitwise_not(grass_mask))
+        else:
+            c_hsv = cv2.inRange(hsv, np.array([124, 60, 55]), np.array([148, 255, 255]))
+            c_lab = cv2.inRange(lab, np.array([45, 138, 40]), np.array([235, 225, 118]))
+            orange_mask = cv2.bitwise_and(c_hsv & c_lab, cv2.bitwise_not(grass_mask))
         orange_mask = cv2.morphologyEx(cv2.morphologyEx(orange_mask, cv2.MORPH_OPEN, k_small), cv2.MORPH_CLOSE, k_small)
         orange_mask[:border, :] = orange_mask[-border:, :] = orange_mask[:, :border] = orange_mask[:, -border:] = 0
         if gate_exclude is not None:
@@ -1534,7 +1555,8 @@ class VisionTerrainMixin:
         if self.locked_pole_px is not None:
             cv2.circle(excl, (int(round(self.locked_pole_px[0])), int(round(self.locked_pole_px[1]))), 13, 255, -1)
         self._locked_gate_exclude = cv2.dilate(excl, np.ones((5, 5), np.uint8), iterations=1)
-        self._save_locked_gates_to_disk()
+        if not bool(getattr(self, "_calibration_commit_pending", False)):
+            self._save_locked_gates_to_disk()
 
     def _update_depth_roi_warp(self, depth_arr, dst_points=None) -> bool:
         """Setup/Play 공통 진입점: 4점 ROI 내부 유효 Depth만 INTER_NEAREST로 워프하고 외부 영향을 차단합니다."""
@@ -1572,8 +1594,16 @@ class VisionTerrainMixin:
                 },
                 sort_keys=True,
             )
-            if signature != getattr(self, "_depth_roi_signature", None):
+            prev_sig = getattr(self, "_depth_roi_signature", None)
+            if signature != prev_sig:
                 self._depth_roi_signature = signature
+                preserve_loaded = bool(
+                    prev_sig is None
+                    and getattr(self, "_preserve_loaded_terrain_once", False)
+                    and getattr(self, "terrain_ready", False)
+                    and getattr(self, "_terrain_mesh", None) is not None
+                )
+                self._preserve_loaded_terrain_once = False
                 self.floor_mm = None
                 self._floor_valid_mask = None
                 floor_meta = self.floor_path + ".roi.npz"
@@ -1593,13 +1623,17 @@ class VisionTerrainMixin:
                                 self._floor_valid_mask = floor_valid.copy()
                     except (OSError, ValueError, KeyError) as exc:
                         print(f"[Depth ROI] 저장 영점 메타데이터를 사용하지 않습니다: {exc}", flush=True)
-                self.terrain_ready = False
-                self._terrain_mesh = None
-                self._play_scene_built = False
-                self._roi_requires_rescan = True
-                self._depth_terrain_dirty = True
-                if self.floor_mm is None:
-                    print("[Depth ROI] ROI/해상도/토픽 변경: 기존 영점 미사용. 필요 시 빈 바닥 영점을 다시 저장하세요.", flush=True)
+                if not preserve_loaded:
+                    self.terrain_ready = False
+                    self._terrain_mesh = None
+                    self._play_scene_built = False
+                    self._roi_requires_rescan = True
+                    self._depth_terrain_dirty = True
+                    if self.floor_mm is None:
+                        print("[Depth ROI] ROI/해상도/토픽 변경: 기존 영점 미사용. 필요 시 빈 바닥 영점을 다시 저장하세요.", flush=True)
+                else:
+                    self._roi_requires_rescan = False
+                    self._depth_terrain_dirty = False
             self.latest_warped_depth = warped
             self.latest_warped_depth_valid_mask = valid
             self._depth_roi_source_mask = source_roi
@@ -1702,6 +1736,15 @@ class VisionTerrainMixin:
             return False
         self.floor_mm = masked_gaussian(self.latest_warped_depth, valid, 15)
         self._floor_valid_mask = valid.copy()
+        if bool(getattr(self, "_calibration_commit_pending", False)):
+            self._pending_floor_zero = (
+                self.floor_mm.copy(),
+                valid.copy(),
+                self._depth_roi_signature,
+            )
+            if hasattr(self, "lbl_setup_status"):
+                self.lbl_setup_status.setText("ROI 내부 빈 바닥 영점 임시 적용 완료 (보정 완료 시 저장)")
+            return True
         np.save(self.floor_path, self.floor_mm)
         np.savez_compressed(
             self.floor_path + ".roi.npz",
@@ -1790,7 +1833,11 @@ class VisionTerrainMixin:
             np.column_stack([idx[:-1, 1:].ravel(), idx[1:, :-1].ravel(), idx[1:, 1:].ravel()]),
         ])
         mesh_tm = trimesh.Trimesh(vertices=vertices, faces=faces, vertex_colors=vertex_colors, process=True)
-        if self.latest_warped_depth is not None or not os.path.exists(self.terrain_ply_path):
+        if bool(getattr(self, "_calibration_commit_pending", False)):
+            if self.latest_warped_depth is not None or not os.path.exists(self.terrain_ply_path):
+                self._pending_terrain_tm = mesh_tm
+            self._terrain_mesh = pv.wrap(mesh_tm)
+        elif self.latest_warped_depth is not None or not os.path.exists(self.terrain_ply_path):
             mesh_tm.export(self.terrain_ply_path)
             self._terrain_mesh = pv.read(self.terrain_ply_path)
         else:

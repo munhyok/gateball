@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""세팅 화면 UI 구성, 뷰어 락, 말풍선/캐릭터 애니메이션 및 3D 프리뷰 모듈"""
+"""세팅 화면 UI 구성, 뷰어 락, 말풍선/캐릭터 애니메이션(김사장/이경영/카리나 자동 스왑) 및 3D 프리뷰 모듈"""
 
 import numpy as np
 from PyQt5.QtCore import Qt, QTimer, QPoint, QEasingCurve, QPropertyAnimation
@@ -102,7 +102,7 @@ class SetupPageMixin(SetupWizardMixin):
         tb_layout.addStretch(1)
 
         self._step_badges = []
-        for title in ("① 경계", "② 지형", "③ 게이트", "④ 식물·암초", "⑤ 보조캠", "⑥ 공 확인"):
+        for title in ("① 경계", "② 보조캠", "③ 지형", "④ 게이트", "⑤ 식물·암초", "⑥ 공 확인"):
             lbl_b = QLabel(title)
             lbl_b.setAlignment(Qt.AlignCenter)
             lbl_b.setFixedHeight(32)
@@ -234,12 +234,16 @@ class SetupPageMixin(SetupWizardMixin):
         self.btn_unlock_gates = QPushButton(page)
         self.btn_unlock_gates.hide()
 
-        self.papa2_pm = self._load_lobby_pixmap("papa2.png", target_width=195, cut_outer_bg=True)
-        self.papa3_pm = self._load_lobby_pixmap("papa3.png", target_width=195, cut_outer_bg=True)
+        self._raw_papa2_pm = self._load_lobby_pixmap("papa2.png", target_width=195, cut_outer_bg=True)
+        self._raw_papa3_pm = self._load_lobby_pixmap("papa3.png", target_width=195, cut_outer_bg=True)
+        self._raw_lee2_pm = self._load_lobby_pixmap("boss_lee2", target_width=195, cut_outer_bg=True)
+        self._raw_lee3_pm = self._load_lobby_pixmap("boss_lee3", target_width=195, cut_outer_bg=True)
+        self._raw_sanka2_pm = self._load_lobby_pixmap("sanka2.png", target_width=195, cut_outer_bg=True)
+        self._raw_sanka3_pm = self._load_lobby_pixmap("sanka3.png", target_width=195, cut_outer_bg=True)
 
         self.lbl_setup_char = QLabel(page)
         self.lbl_setup_char.setStyleSheet("background: transparent;")
-        self._apply_setup_character_pixmap(self.papa2_pm, scale_x=1.0)
+        self._refresh_setup_character_pixmaps()
 
         self._setup_flip_timer = QTimer(page)
         self._setup_flip_timer.setInterval(24)
@@ -248,6 +252,27 @@ class SetupPageMixin(SetupWizardMixin):
         self._style_confirm_button(enabled=False, text="확정!")
         self._update_step_badges(0)
         return page
+
+    def _refresh_setup_character_pixmaps(self):
+        ch = getattr(self, "selected_character", "kim")
+        if ch == "karina":
+            pm2 = getattr(self, "_raw_sanka2_pm", QPixmap())
+            pm3 = getattr(self, "_raw_sanka3_pm", QPixmap())
+        elif ch == "lee":
+            pm2 = getattr(self, "_raw_lee2_pm", QPixmap())
+            pm3 = getattr(self, "_raw_lee3_pm", QPixmap())
+        else:
+            pm2 = QPixmap()
+            pm3 = QPixmap()
+
+        self.papa2_pm = pm2 if not pm2.isNull() else getattr(self, "_raw_papa2_pm", QPixmap())
+        self.papa3_pm = pm3 if not pm3.isNull() else getattr(self, "_raw_papa3_pm", QPixmap())
+
+        if hasattr(self, "lbl_setup_char"):
+            cur_pm = self.papa3_pm if getattr(self, "_setup_char_stage", "papa2") == "papa3" else self.papa2_pm
+            self._apply_setup_character_pixmap(cur_pm, scale_x=1.0)
+            if hasattr(self, "setup_page"):
+                self._position_setup_character()
 
     def _style_confirm_button(self, enabled: bool, text: str = None, is_start: bool = False):
         if text is not None:
@@ -323,7 +348,11 @@ class SetupPageMixin(SetupWizardMixin):
         self.lbl_setup_char.resize(transformed.size())
 
     def _setup_char_anchor_pos(self) -> QPoint:
-        ph = max(self.setup_page.height(), self.height())
+        sp = getattr(self, "setup_page", None)
+        if sp is None and hasattr(self, "lbl_setup_char"):
+            sp = self.lbl_setup_char.parentWidget()
+        sp_h = sp.height() if sp is not None else 0
+        ph = max(sp_h, self.height())
         return QPoint(max(10, 22 + (195 - self.lbl_setup_char.width()) // 2), max(10, ph - self.lbl_setup_char.height() - 6))
 
     def _position_setup_character(self):
@@ -335,6 +364,7 @@ class SetupPageMixin(SetupWizardMixin):
         if self._is_closing or self.stack.currentWidget() is not self.setup_page:
             return
         self._stop_all_animations()
+        self._refresh_setup_character_pixmaps()
         init_pm = self.papa3_pm if self._setup_char_stage == "papa3" else self.papa2_pm
         self._apply_setup_character_pixmap(init_pm, scale_x=1.0)
         target_pos = self._setup_char_anchor_pos()

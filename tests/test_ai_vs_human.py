@@ -102,9 +102,9 @@ class AiVsHumanTests(unittest.TestCase):
         wu, wv = h._mm_to_warp_px(-100.0, -100.0)
         cv2.circle(img, (int(round(wu)), int(round(wv))), 7, (245, 245, 245), -1)
 
-        # Orange AI ball at (110, -80)mm
+        # Purple AI ball at (110, -80)mm (default AI ball color)
         ou, ov = h._mm_to_warp_px(110.0, -80.0)
-        cv2.circle(img, (int(round(ou)), int(round(ov))), 7, (25, 130, 250), -1)
+        cv2.circle(img, (int(round(ou)), int(round(ov))), 7, (215, 45, 165), -1)
 
         w_xy, w_found, *_ = h._detect_scene(img, track_gates=False)
         self.assertTrue(w_found)

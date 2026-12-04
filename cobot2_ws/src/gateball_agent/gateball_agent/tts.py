@@ -19,14 +19,38 @@ class TTSManager:
         self,
         voice: str = "ko-KR-SunHiNeural",
         rate: str = "+15%",
+        volume: int = 85,
     ) -> None:
         self.voice = os.getenv("EDGE_TTS_VOICE", voice)
         self.rate = os.getenv("EDGE_TTS_RATE", rate)
+        env_vol = os.getenv("EDGE_TTS_VOLUME", "").strip()
+        init_vol = int(float(env_vol)) if env_vol else int(volume)
+        self.volume: int = max(0, min(100, init_vol))
         self._proc_lock = threading.Lock()
         self._current_proc: Optional[subprocess.Popen] = None
         self._cancel_flag = threading.Event()
         self._cache: Dict[str, bytes] = {}
         self._player_cmd = self._detect_player()
+
+    def set_volume(self, volume: int) -> int:
+        vol = max(0, min(100, int(volume)))
+        self.volume = vol
+        if vol <= 0:
+            self.stop()
+        return vol
+
+    def _build_player_cmd(self, audio_path: str) -> Optional[list]:
+        if self._player_cmd is None:
+            return None
+        cmd = list(self._player_cmd)
+        prog = os.path.basename(cmd[0])
+        if prog == "ffplay":
+            cmd.extend(["-volume", str(self.volume)])
+        elif prog == "mpg123":
+            scale = int(round(32768 * (self.volume / 100.0)))
+            cmd.extend(["-f", str(scale)])
+        cmd.append(audio_path)
+        return cmd
 
     @staticmethod
     def _detect_player() -> Optional[list]:
@@ -59,7 +83,7 @@ class TTSManager:
     ) -> bool:
         """주어진 텍스트를 한국어 음성으로 합성·재생합니다. 중단 시 False를 반환합니다."""
         clean_text = (text or "").strip()
-        if not clean_text:
+        if not clean_text or self.volume <= 0:
             return True
 
         self._cancel_flag.clear()
@@ -102,10 +126,13 @@ class TTSManager:
                 return False
 
             with self._proc_lock:
-                if cancelled():
+                if cancelled() or self.volume <= 0:
                     return False
+                play_cmd = self._build_player_cmd(tmp_path)
+                if play_cmd is None:
+                    return True
                 self._current_proc = subprocess.Popen(
-                    self._player_cmd + [tmp_path],
+                    play_cmd,
                     stdin=subprocess.DEVNULL,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,

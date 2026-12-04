@@ -27,10 +27,11 @@ from PyQt5.QtWidgets import (
 from camera_dialogs import SettingsDialog
 from papa64_rig import Papa64CharacterRig
 from boss_lee_rig import BossLeeCharacterRig
+from karina_rig import KarinaCharacterRig
 
 
 class CharacterPreviewRig:
-    """캐릭터 선택창 전용 3D 프리뷰 리그 (평상시 숨쉬기 Idle -> 선택 시 신나게 폴짝폴짝 점프)"""
+    """캐릭터 선택창 전용 3D 프리뷰 리그 (김사장/이경영: PLY 관절, 카리나: GLB 스키닝 모션)"""
 
     def __init__(self, plys_dir: str, char_key: str, wear_glasses: bool = True):
         self.char_key = char_key
@@ -41,6 +42,13 @@ class CharacterPreviewRig:
         self.actors = {}
         self.meshes = {}
         self._ped_rim_actor = None
+        self._karina_rig = None
+
+        if char_key == "karina":
+            base_dir = os.path.dirname(os.path.abspath(plys_dir))
+            self._karina_rig = KarinaCharacterRig(base_dir, scale=0.92)
+            self._karina_rig.state = "address"  # 미선택 시 ka_hello.glb 재생
+            return
 
         if char_key == "lee":
             BossLeeCharacterRig(plys_dir, scale=1.0, wear_glasses=wear_glasses).ensure_assets()
@@ -74,6 +82,12 @@ class CharacterPreviewRig:
         plotter.add_mesh(ped_top, color="#cbd5e1", smooth_shading=True, specular=0.25, render=False)
         self._ped_rim_actor = plotter.add_mesh(ped_rim, color="#94a3b8", lighting=False, render=False)
 
+        if self._karina_rig is not None:
+            self._karina_rig.pos_xyz = [0.0, 0.0, 0.05]
+            self._karina_rig.yaw_deg = 8.0
+            self._karina_rig.add_to_plotter(plotter, prefix="preview_karina")
+            return
+
         self.actors = {}
         is_lee = self.char_key == "lee"
         for p, mesh in self.meshes.items():
@@ -99,6 +113,8 @@ class CharacterPreviewRig:
     def set_selected(self, sel: bool):
         if bool(sel) and not self.selected:
             self.jump_phase = 0.0
+            if self._karina_rig is not None:
+                self._karina_rig.anim_time = 0.0
         self.selected = bool(sel)
         if self._ped_rim_actor is not None:
             try:
@@ -106,6 +122,11 @@ class CharacterPreviewRig:
                 self._ped_rim_actor.GetProperty().SetColor(*col)
             except Exception:
                 pass
+        if self._karina_rig is not None:
+            # 선택 시 pick_ka_move_ninza.glb 재생, 미선택 시 ka_hello.glb 재생
+            self._karina_rig.state = "pick" if self.selected else "address"
+            self._karina_rig.apply_pose()
+            return
         self.apply_pose()
 
     def set_glasses_visible(self, wear: bool):
@@ -114,6 +135,9 @@ class CharacterPreviewRig:
             self.actors["glasses"].SetVisibility(self.wear_glasses)
 
     def step(self, dt: float = 0.035):
+        if self._karina_rig is not None:
+            self._karina_rig.step_animation(dt=dt)
+            return
         self.phase += dt * 3.0
         if self.selected:
             self.jump_phase += dt * 7.2
@@ -188,15 +212,16 @@ class CharacterPreviewRig:
 
 
 class CharacterSelectDialog(QDialog):
-    """고정된 3D 뷰어로 Idle 대기하다가 선택하면 폴짝폴짝 뛰는 캐릭터 선택 다이얼로그"""
+    """3종 캐릭터(김사장 / 이경영 / 카리나) 실시간 3D 프리뷰 선택 다이얼로그"""
 
     def __init__(self, plys_dir: str, current_char: str = "kim", wear_glasses: bool = True, parent=None):
         super().__init__(parent)
         self.setWindowTitle("플레이 캐릭터 선택")
         self.setModal(True)
-        self.setFixedSize(580, 445)
+        self.setFixedSize(820, 470)
         self.plys_dir = plys_dir
-        self.selected_char = current_char if current_char in ("kim", "lee") else "kim"
+        self.images_dir = os.path.join(os.path.dirname(os.path.abspath(plys_dir)), "images")
+        self.selected_char = current_char if current_char in ("kim", "lee", "karina") else "kim"
         self.wear_glasses = bool(wear_glasses)
 
         self.setStyleSheet("""
@@ -216,7 +241,7 @@ class CharacterSelectDialog(QDialog):
         """)
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(22, 18, 22, 18)
+        root.setContentsMargins(20, 18, 20, 18)
         root.setSpacing(12)
 
         lbl_title = QLabel("누구로 플레이하시겠습니까?")
@@ -225,21 +250,27 @@ class CharacterSelectDialog(QDialog):
         root.addWidget(lbl_title)
 
         cards_row = QHBoxLayout()
-        cards_row.setSpacing(16)
+        cards_row.setSpacing(14)
 
-        self.card_kim, self.plotter_kim, self.lbl_name_kim = self._create_viewer_card("kim", "김사장")
-        self.card_lee, self.plotter_lee, self.lbl_name_lee = self._create_viewer_card("lee", "이경영")
+        self.card_kim, self.plotter_kim, self.lbl_name_kim = self._create_viewer_card("kim", "김사장", "papa3.png")
+        self.card_lee, self.plotter_lee, self.lbl_name_lee = self._create_viewer_card("lee", "이경영", None)
+        self.card_karina, self.plotter_karina, self.lbl_name_karina = self._create_viewer_card("karina", "카리나", "sanka3.png")
 
         cards_row.addWidget(self.card_kim, stretch=1)
         cards_row.addWidget(self.card_lee, stretch=1)
+        cards_row.addWidget(self.card_karina, stretch=1)
         root.addLayout(cards_row, stretch=1)
 
         self.rig_kim = CharacterPreviewRig(self.plys_dir, "kim", wear_glasses=False)
         self.rig_lee = CharacterPreviewRig(self.plys_dir, "lee", wear_glasses=self.wear_glasses)
+        self.rig_karina = CharacterPreviewRig(self.plys_dir, "karina", wear_glasses=False)
+
         self.rig_kim.add_to_plotter(self.plotter_kim)
         self.rig_lee.add_to_plotter(self.plotter_lee)
-        self._lock_preview_camera(self.plotter_kim)
-        self._lock_preview_camera(self.plotter_lee)
+        self.rig_karina.add_to_plotter(self.plotter_karina)
+
+        for pl in (self.plotter_kim, self.plotter_lee, self.plotter_karina):
+            self._lock_preview_camera(pl)
 
         self.chk_glasses = QCheckBox("뿔테 안경 착용 (이경영 전용)")
         self.chk_glasses.setChecked(self.wear_glasses)
@@ -270,7 +301,7 @@ class CharacterSelectDialog(QDialog):
         self._anim_timer.timeout.connect(self._on_anim_tick)
         self._anim_timer.start()
 
-    def _create_viewer_card(self, key: str, title_str: str):
+    def _create_viewer_card(self, key: str, title_str: str, badge_img: str = None):
         card = QFrame(self)
         card.setCursor(Qt.PointingHandCursor)
         vlay = QVBoxLayout(card)
@@ -291,23 +322,42 @@ class CharacterSelectDialog(QDialog):
         card.installEventFilter(self)
         card.setProperty("char_key", key)
 
+        vlay.addWidget(plotter.interactor, stretch=1)
+
+        footer = QHBoxLayout()
+        footer.setContentsMargins(4, 0, 4, 0)
+        footer.setSpacing(6)
+        footer.addStretch(1)
+
+        if badge_img:
+            bpath = os.path.join(self.images_dir, badge_img)
+            if os.path.isfile(bpath):
+                lbl_thumb = QLabel(card)
+                pm = QPixmap(bpath)
+                if not pm.isNull():
+                    lbl_thumb.setPixmap(pm.scaled(28, 28, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+                    lbl_thumb.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+                    lbl_thumb.setStyleSheet("border: none; background: transparent;")
+                    footer.addWidget(lbl_thumb)
+
         lbl_name = QLabel(title_str, card)
         lbl_name.setAlignment(Qt.AlignCenter)
         lbl_name.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        footer.addWidget(lbl_name)
+        footer.addStretch(1)
 
-        vlay.addWidget(plotter.interactor, stretch=1)
-        vlay.addWidget(lbl_name)
+        vlay.addLayout(footer)
         return card, plotter, lbl_name
 
     @staticmethod
     def _lock_preview_camera(plotter: QtInteractor):
         plotter.camera_position = [
             (16.0, 94.0, 27.0),
-            (0.0, 0.0, 20.5),
+            (0.0, 0.0, 18.5),
             (0.0, 0.0, 1.0),
         ]
         try:
-            plotter.camera.view_angle = 33.0
+            plotter.camera.view_angle = 34.0
         except Exception:
             pass
         plotter.reset_camera_clipping_range()
@@ -315,7 +365,7 @@ class CharacterSelectDialog(QDialog):
     def eventFilter(self, obj, event):
         if event.type() == QEvent.MouseButtonPress and event.button() == Qt.LeftButton:
             c_key = obj.property("char_key")
-            if c_key in ("kim", "lee"):
+            if c_key in ("kim", "lee", "karina"):
                 self._pick(c_key)
                 return True
         return super().eventFilter(obj, event)
@@ -327,37 +377,43 @@ class CharacterSelectDialog(QDialog):
 
     def _pick(self, key: str):
         self.selected_char = key
-        is_kim = key == "kim"
-
-        self.rig_kim.set_selected(is_kim)
-        self.rig_lee.set_selected(not is_kim)
-
         sel_card_css = "QFrame { background-color: #eff6ff; border: 3px solid #2563eb; border-radius: 14px; }"
         unsel_card_css = "QFrame { background-color: #f8fafc; border: 2px solid #cbd5e1; border-radius: 14px; }"
-        self.card_kim.setStyleSheet(sel_card_css if is_kim else unsel_card_css)
-        self.card_lee.setStyleSheet(sel_card_css if not is_kim else unsel_card_css)
-
         sel_lbl_css = "color: #1d4ed8; font-size: 16px; font-weight: bold; border: none; background: transparent;"
         unsel_lbl_css = "color: #475569; font-size: 15px; font-weight: bold; border: none; background: transparent;"
-        self.lbl_name_kim.setStyleSheet(sel_lbl_css if is_kim else unsel_lbl_css)
-        self.lbl_name_lee.setStyleSheet(sel_lbl_css if not is_kim else unsel_lbl_css)
 
-        self.plotter_kim.set_background("#dbeafe" if is_kim else "#f1f5f9", top="#93c5fd" if is_kim else "#e2e8f0")
-        self.plotter_lee.set_background("#dbeafe" if not is_kim else "#f1f5f9", top="#93c5fd" if not is_kim else "#e2e8f0")
-        self.chk_glasses.setEnabled(not is_kim)
+        items = (
+            ("kim", self.rig_kim, self.card_kim, self.lbl_name_kim, self.plotter_kim),
+            ("lee", self.rig_lee, self.card_lee, self.lbl_name_lee, self.plotter_lee),
+            ("karina", self.rig_karina, self.card_karina, self.lbl_name_karina, self.plotter_karina),
+        )
+        for k, rig, card, lbl, pl in items:
+            active = (k == key)
+            rig.set_selected(active)
+            card.setStyleSheet(sel_card_css if active else unsel_card_css)
+            lbl.setStyleSheet(sel_lbl_css if active else unsel_lbl_css)
+            pl.set_background("#dbeafe" if active else "#f1f5f9", top="#93c5fd" if active else "#e2e8f0")
+
+        self.chk_glasses.setEnabled(key == "lee")
 
     def _on_anim_tick(self):
-        self.rig_kim.step(0.035)
-        self.rig_lee.step(0.035)
-        self._lock_preview_camera(self.plotter_kim)
-        self._lock_preview_camera(self.plotter_lee)
-        self.plotter_kim.render()
-        self.plotter_lee.render()
+        for rig, pl in (
+            (self.rig_kim, self.plotter_kim),
+            (self.rig_lee, self.plotter_lee),
+            (self.rig_karina, self.plotter_karina),
+        ):
+            rig.step(0.035)
+            self._lock_preview_camera(pl)
+            pl.render()
 
     def _cleanup_plotters(self):
         if hasattr(self, "_anim_timer"):
             self._anim_timer.stop()
-        for pl in (getattr(self, "plotter_kim", None), getattr(self, "plotter_lee", None)):
+        for pl in (
+            getattr(self, "plotter_kim", None),
+            getattr(self, "plotter_lee", None),
+            getattr(self, "plotter_karina", None),
+        ):
             if pl is not None:
                 try:
                     pl.close()
@@ -390,7 +446,7 @@ class AiMatchSetupDialog(QDialog):
     )
     FIRST_TURNS = (
         ("HUMAN", "🙋 나 먼저 (흰공)"),
-        ("AI_BOT", "🤖 AI 먼저 (주황공)"),
+        ("AI_BOT", "🤖 AI 먼저 (보라공)"),
         ("RANDOM", "🎲 랜덤"),
     )
 
@@ -428,7 +484,7 @@ class AiMatchSetupDialog(QDialog):
         lbl_title.setAlignment(Qt.AlignCenter)
         root.addWidget(lbl_title)
 
-        lbl_sub = QLabel("⚪ 흰공(도전자) vs 🟠 주황공(로키 봇) · 1턴 1타 교대 · 먼저 골스틱 완주 시 승리!")
+        lbl_sub = QLabel("⚪ 흰공(도전자) vs 🟣 보라공(로키 봇) · 1턴 1타 교대 · 먼저 골스틱 완주 시 승리!")
         lbl_sub.setObjectName("ai_dlg_sub")
         lbl_sub.setAlignment(Qt.AlignCenter)
         root.addWidget(lbl_sub)
@@ -596,9 +652,9 @@ class MatchResultDialog(QDialog):
         lbl_vs.setAlignment(Qt.AlignCenter)
         lbl_vs.setStyleSheet("color: #64748b; font-size: 15px; font-weight: bold; border: none;")
 
-        lbl_a = QLabel(f"🟠 로키 봇 (주황공)\n{ai_score} / 5점 ({ai_strokes}타)")
+        lbl_a = QLabel(f"🟣 로키 봇 (보라공)\n{ai_score} / 5점 ({ai_strokes}타)")
         lbl_a.setAlignment(Qt.AlignCenter)
-        lbl_a.setStyleSheet("color: #c2410c; font-size: 14px; font-weight: bold; border: none;")
+        lbl_a.setStyleSheet("color: #7e22ce; font-size: 14px; font-weight: bold; border: none;")
 
         blay.addWidget(lbl_h, stretch=1)
         blay.addWidget(lbl_vs)
@@ -647,13 +703,160 @@ class MatchResultDialog(QDialog):
         self.accept()
 
 
+class ChristmasLobbyWidget(QWidget):
+    """카리나 선택 시 크리스마스 밤하늘 그라데이션 + 따뜻한 전구 + 눈 내리는 효과를 그리는 로비 전용 배경 위젯"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._xmas_enabled = False
+        self._phase = 0.0
+        rng = np.random.default_rng(1225)
+        self._flakes = []
+        for _ in range(75):
+            self._flakes.append([
+                float(rng.uniform(0.0, 1.0)),     # x 비율 (0~1)
+                float(rng.uniform(0.0, 1.0)),     # y 비율 (0~1)
+                float(rng.uniform(2.2, 6.2)),     # 눈송이 반지름(px)
+                float(rng.uniform(0.08, 0.22)),   # 낙하 속도
+                float(rng.uniform(0.0, 6.28)),    # 좌우 흔들림 위상
+                int(rng.integers(145, 245)),      # 투명도(alpha)
+            ])
+
+        self._snow_timer = QTimer(self)
+        self._snow_timer.setInterval(40)
+        self._snow_timer.timeout.connect(self._tick_snow)
+
+    def set_christmas_mode(self, enabled: bool):
+        enable = bool(enabled)
+        if self._xmas_enabled == enable:
+            if enable and not self._snow_timer.isActive():
+                self._snow_timer.start()
+            return
+        self._xmas_enabled = enable
+        if enable:
+            self._snow_timer.start()
+        else:
+            self._snow_timer.stop()
+        self.update()
+
+    def stop_snow(self):
+        self._snow_timer.stop()
+
+    def resume_if_needed(self):
+        if self._xmas_enabled and not self._snow_timer.isActive():
+            self._snow_timer.start()
+
+    def _tick_snow(self):
+        if not self.isVisible() or not self._xmas_enabled:
+            return
+        dt = 0.04
+        self._phase += dt * 2.2
+        for f in self._flakes:
+            f[1] += f[3] * dt
+            f[0] += 0.012 * float(np.sin(self._phase + f[4])) * dt
+            if f[1] > 1.04:
+                f[1] = -0.04
+                f[0] = (f[0] + 0.37) % 1.0
+            elif f[0] < -0.02:
+                f[0] += 1.04
+            elif f[0] > 1.02:
+                f[0] -= 1.04
+        self.update()
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        w = max(1, self.width())
+        h = max(1, self.height())
+
+        if not self._xmas_enabled:
+            p.fillRect(0, 0, w, h, QColor("#ffffff"))
+            p.end()
+            return
+
+        # 1) 포근한 크리스마스 겨울밤 그라데이션 배경 (딥 네이비 -> 포레스트 그린 -> 따뜻한 와인빛 하단)
+        from PyQt5.QtGui import QLinearGradient, QRadialGradient
+        grad = QLinearGradient(0, 0, 0, h)
+        grad.setColorAt(0.00, QColor("#0f172a"))
+        grad.setColorAt(0.52, QColor("#14332b"))
+        grad.setColorAt(0.86, QColor("#2c1824"))
+        grad.setColorAt(1.00, QColor("#f8fafc"))
+        p.fillRect(0, 0, w, h, grad)
+
+        # 2) 하단 소복하게 쌓인 눈 언덕 실루엣
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(248, 250, 252, 230))
+        snow_hill = QPainterPath()
+        snow_hill.moveTo(0, h)
+        snow_hill.lineTo(0, h - 78)
+        snow_hill.quadTo(w * 0.28, h - 112, w * 0.54, h - 82)
+        snow_hill.quadTo(w * 0.80, h - 56, w, h - 92)
+        snow_hill.lineTo(w, h)
+        snow_hill.closeSubpath()
+        p.drawPath(snow_hill)
+
+        # 3) 상단 은은하게 반짝이는 크리스마스 가랜드 전구 (빨강 · 골드 · 에메랄드)
+        p.setPen(QPen(QColor(255, 255, 255, 55), 1.5))
+        wire_path = QPainterPath()
+        wire_path.moveTo(0, 16)
+        wire_path.quadTo(w * 0.25, 44, w * 0.50, 18)
+        wire_path.quadTo(w * 0.75, 44, w, 16)
+        p.drawPath(wire_path)
+
+        bulb_cols = (QColor("#ef4444"), QColor("#facc15"), QColor("#22c55e"), QColor("#fb7185"))
+        n_bulbs = 15
+        for i in range(1, n_bulbs):
+            u = i / float(n_bulbs)
+            bx = w * u
+            sag = 26.0 * float(np.sin(np.pi * ((u * 2.0) % 1.0)))
+            by = 16.0 + sag
+            twinkle = 0.65 + 0.35 * float(np.sin(self._phase * 2.4 + i * 1.3))
+            base_c = bulb_cols[i % len(bulb_cols)]
+
+            glow = QRadialGradient(bx, by, 15.0)
+            glow_c = QColor(base_c)
+            glow_c.setAlpha(int(115 * twinkle))
+            glow.setColorAt(0.0, glow_c)
+            glow.setColorAt(1.0, QColor(255, 255, 255, 0))
+            p.setPen(Qt.NoPen)
+            p.setBrush(glow)
+            p.drawEllipse(QRectF(bx - 15.0, by - 15.0, 30.0, 30.0))
+
+            bulb_c = QColor(base_c)
+            bulb_c.setAlpha(int(210 * twinkle + 40))
+            p.setBrush(bulb_c)
+            p.drawEllipse(QRectF(bx - 4.2, by - 4.2, 8.4, 8.4))
+
+        # 4) 살랑살랑 내리는 눈송이 파티클
+        p.setPen(Qt.NoPen)
+        for fx, fy, r, _, ph_off, alpha in self._flakes:
+            px = fx * w
+            py = fy * h
+            if r >= 4.5:
+                halo = QColor(255, 255, 255, max(30, alpha // 4))
+                p.setBrush(halo)
+                p.drawEllipse(QRectF(px - r * 1.6, py - r * 1.6, r * 3.2, r * 3.2))
+            tw_a = int(np.clip(alpha + 25 * np.sin(self._phase + ph_off), 90, 255))
+            p.setBrush(QColor(255, 255, 255, tw_a))
+            p.drawEllipse(QRectF(px - r, py - r, r * 2.0, r * 2.0))
+
+        p.end()
+
+
 class LobbyUiMixin:
     SFX_BOOST_PRESETS = {
-        "mymood.wav": (1.0, 2.0),
-        "youngcha.wav": (1.3, 1.0),
+        "mymood.wav": (1.45, 2.0),
+        "youngcha.wav": (1.45, 2.0),
+        "karina.wav": (1.45, 2.0),
     }
 
     def _load_user_settings(self):
+        if not hasattr(self, "music_volume"):
+            self.music_volume = 70
+        if not hasattr(self, "sfx_volume"):
+            self.sfx_volume = self.music_volume
+        if not hasattr(self, "tts_volume"):
+            self.tts_volume = 85
         if not hasattr(self, "selected_character"):
             self.selected_character = "kim"
         if not hasattr(self, "lee_wear_glasses"):
@@ -679,9 +882,14 @@ class LobbyUiMixin:
             res = str(data.get("resolution", "1280x720"))
             if res in ("1280x720", "1600x900", "1920x1080"):
                 self.res_text = res
-            self.music_volume = int(np.clip(int(data.get("volume", 70)), 0, 100))
+            bgm_raw = data.get("bgm_volume", data.get("volume", 70))
+            self.music_volume = int(np.clip(int(bgm_raw), 0, 100))
+            sfx_raw = data.get("sfx_volume", self.music_volume)
+            self.sfx_volume = int(np.clip(int(sfx_raw), 0, 100))
+            tts_raw = data.get("tts_volume", 85)
+            self.tts_volume = int(np.clip(int(tts_raw), 0, 100))
             ch = str(data.get("character", "kim"))
-            self.selected_character = "lee" if ch == "lee" else "kim"
+            self.selected_character = ch if ch in ("kim", "lee", "karina") else "kim"
             self.lee_wear_glasses = bool(data.get("lee_wear_glasses", True))
             self.cam_brightness = int(np.clip(int(data.get("cam_brightness", 128)), 0, 255))
             self.cam_auto_exposure = bool(data.get("cam_auto_exposure", True))
@@ -713,6 +921,9 @@ class LobbyUiMixin:
             payload = {
                 "resolution": self.res_text,
                 "volume": self.music_volume,
+                "bgm_volume": self.music_volume,
+                "sfx_volume": int(getattr(self, "sfx_volume", self.music_volume)),
+                "tts_volume": int(getattr(self, "tts_volume", 85)),
                 "character": getattr(self, "selected_character", "kim"),
                 "lee_wear_glasses": bool(getattr(self, "lee_wear_glasses", True)),
                 "cam_brightness": int(getattr(self, "cam_brightness", 128)),
@@ -838,10 +1049,24 @@ class LobbyUiMixin:
 
         return wav_path
 
+    def _resolve_music_dir(self) -> str:
+        candidates = [
+            getattr(self, "music_dir", ""),
+            os.path.join(getattr(self, "base_dir", ""), "music") if getattr(self, "base_dir", "") else "",
+            os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "music"),
+        ]
+        for cand in candidates:
+            if cand and os.path.isdir(cand):
+                self.music_dir = cand
+                return cand
+        return candidates[2]
+
     def _play_sfx_nonblocking(self, wav_filename: str, vol_boost: float = None, wav_gain: float = None):
-        if getattr(self, "_is_closing", False) or self.music_volume <= 0:
+        sfx_vol = int(np.clip(int(getattr(self, "sfx_volume", self.music_volume)), 0, 100))
+        if getattr(self, "_is_closing", False) or sfx_vol <= 0:
             return
-        wav_path = os.path.join(self.music_dir, wav_filename)
+        music_dir = self._resolve_music_dir()
+        wav_path = os.path.join(music_dir, wav_filename)
         if not os.path.exists(wav_path):
             return
 
@@ -852,7 +1077,7 @@ class LobbyUiMixin:
         play_path = self._ensure_boosted_wav(wav_path, eff_wg)
         self._stop_sfx_proc()
 
-        eff_vol = int(np.clip(round(self.music_volume * eff_vb), 0, 200))
+        eff_vol = int(np.clip(round(sfx_vol * eff_vb), 0, 200))
         pa_vol = int(np.clip(round((eff_vol / 100.0) * 65536), 0, 131072))
         ff_vol = int(np.clip(eff_vol, 0, 100))
         candidates = [
@@ -862,13 +1087,17 @@ class LobbyUiMixin:
         ]
         for cmd in candidates:
             try:
-                self._sfx_proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                self._sfx_proc = subprocess.Popen(
+                    cmd,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
                 return
             except FileNotFoundError:
                 continue
 
-    def _stop_current_audio_proc(self):
-        self._stop_sfx_proc()
+    def _stop_bgm_proc(self):
         proc = self._audio_proc
         self._audio_proc = None
         if proc is not None and proc.poll() is None:
@@ -880,6 +1109,10 @@ class LobbyUiMixin:
                     proc.kill()
                 except Exception:
                     pass
+
+    def _stop_current_audio_proc(self):
+        self._stop_sfx_proc()
+        self._stop_bgm_proc()
 
     def _play_wav_blocking(self, wav_path: str):
         if not os.path.exists(wav_path) or self._is_closing:
@@ -896,24 +1129,32 @@ class LobbyUiMixin:
         ]
         for cmd in candidates:
             try:
-                proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                proc = subprocess.Popen(
+                    cmd,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
                 self._audio_proc = proc
                 while proc.poll() is None:
                     if self._is_closing or self._audio_restart_flag:
                         self._stop_current_audio_proc()
                         return
                     time.sleep(0.05)
-                return
+                if proc.returncode == 0:
+                    return
             except FileNotFoundError:
                 continue
+        time.sleep(0.2)
 
     def _start_audio_sequence(self):
         if self._is_closing or (self._audio_thread is not None and self._audio_thread.is_alive()):
             return
 
         def _worker():
-            intro_path = os.path.join(self.music_dir, "intro.wav")
-            bgm_path = os.path.join(self.music_dir, "bgm_main.wav")
+            music_dir = self._resolve_music_dir()
+            intro_path = os.path.join(music_dir, "intro.wav")
+            bgm_path = os.path.join(music_dir, "bgm_main.wav")
             if not self._intro_done and os.path.exists(intro_path):
                 self._audio_restart_flag = False
                 self._play_wav_blocking(intro_path)
@@ -930,19 +1171,32 @@ class LobbyUiMixin:
         self._audio_thread.start()
 
     def _apply_new_volume(self, new_vol: int):
+        new_vol = int(np.clip(int(new_vol), 0, 100))
         if new_vol == self.music_volume:
             return
         self.music_volume = new_vol
         self._audio_restart_flag = True
-        self._stop_current_audio_proc()
+        self._stop_bgm_proc()
         if self._audio_thread is None or not self._audio_thread.is_alive():
             self._start_audio_sequence()
+
+    def _apply_audio_settings(self, bgm_volume: int, sfx_volume: int, tts_volume: int = None):
+        self._apply_new_volume(bgm_volume)
+        self.sfx_volume = int(np.clip(int(sfx_volume), 0, 100))
+        if self.sfx_volume <= 0:
+            self._stop_sfx_proc()
+        if tts_volume is not None:
+            self.tts_volume = int(np.clip(int(tts_volume), 0, 100))
+            if hasattr(self, "_sync_agent_tts_volume"):
+                self._sync_agent_tts_volume()
 
     def _stop_all_animations(self):
         if hasattr(self, "_logo_idle_timer"):
             self._logo_idle_timer.stop()
         if hasattr(self, "_setup_flip_timer"):
             self._setup_flip_timer.stop()
+        if hasattr(self, "lobby_page") and hasattr(self.lobby_page, "stop_snow"):
+            self.lobby_page.stop_snow()
         if hasattr(self, "_lobby_anim_group") and self._lobby_anim_group is not None:
             try:
                 self._lobby_anim_group.stop()
@@ -966,49 +1220,84 @@ class LobbyUiMixin:
         elif self.stack.currentWidget() is self.setup_page:
             QTimer.singleShot(30, self._position_setup_character)
 
-    def _load_lobby_pixmap(self, filename: str, target_width: int, cut_outer_bg: bool = True) -> QPixmap:
+    def _load_lobby_pixmap(
+        self,
+        filename: str,
+        target_width: int = 0,
+        cut_outer_bg: bool = True,
+        target_height: int = 0,
+        trim_transparent: bool = False,
+    ) -> QPixmap:
         path = os.path.join(self.images_dir, filename)
-        if not os.path.exists(path):
+        if not os.path.isfile(path):
+            stem, _ = os.path.splitext(filename)
+            for ext in (".png", ".jpg", ".jpeg", ".webp"):
+                cand = os.path.join(self.images_dir, stem + ext)
+                if os.path.isfile(cand):
+                    path = cand
+                    break
+        if not os.path.isfile(path):
             return QPixmap()
         img = cv2.imread(path, cv2.IMREAD_UNCHANGED)
         if img is None:
             return QPixmap(path)
 
-        h, w = img.shape[:2]
-        scale = target_width / float(max(w, 1))
-        new_w, new_h = max(1, int(round(w * scale))), max(1, int(round(h * scale)))
-        resized = cv2.resize(img, (new_w, new_h), interpolation=cv2.INTER_AREA)
+        # 1) RGBA 변환 및 외곽 흰색 배경 투명화
+        h0, w0 = img.shape[:2]
+        if len(img.shape) == 3 and img.shape[2] == 4:
+            rgba = cv2.cvtColor(img, cv2.COLOR_BGRA2RGBA)
+        else:
+            rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+            alpha = np.full((h0, w0, 1), 255, dtype=np.uint8)
+            if cut_outer_bg:
+                try:
+                    gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+                    bright = (gray >= 232).astype(np.uint8) * 255
+                    ff_mask = np.zeros((h0 + 2, w0 + 2), dtype=np.uint8)
+                    step_x = max(1, w0 // 24)
+                    step_y = max(1, h0 // 24)
+                    seeds = (
+                        [(x, 0) for x in range(0, w0, step_x)]
+                        + [(x, h0 - 1) for x in range(0, w0, step_x)]
+                        + [(0, y) for y in range(0, h0, step_y)]
+                        + [(w0 - 1, y) for y in range(0, h0, step_y)]
+                    )
+                    for sx, sy in seeds:
+                        if bright[sy, sx] == 255 and ff_mask[sy + 1, sx + 1] == 0:
+                            cv2.floodFill(bright, ff_mask, (sx, sy), 128, loDiff=0, hiDiff=0, flags=4 | (255 << 8))
+                    outer_bg = ff_mask[1:-1, 1:-1] == 255
+                    bg_ratio = float(np.count_nonzero(outer_bg)) / max(float(w0 * h0), 1.0)
+                    if 0.05 <= bg_ratio <= 0.92:
+                        alpha[outer_bg] = 0
+                except Exception:
+                    pass
+            rgba = np.dstack([rgb, alpha])
 
-        if len(resized.shape) == 3 and resized.shape[2] == 4:
-            rgba = np.ascontiguousarray(cv2.cvtColor(resized, cv2.COLOR_BGRA2RGBA))
-            return QPixmap.fromImage(QImage(rgba.data, new_w, new_h, new_w * 4, QImage.Format_RGBA8888).copy())
+        # 2) 상하좌우 불필요한 투명 여백 자동 크롭 (캐릭터 본체만 꽉 차게 추출)
+        if trim_transparent and rgba.shape[2] == 4:
+            ys, xs = np.where(rgba[:, :, 3] > 12)
+            if ys.size > 0 and xs.size > 0:
+                pad = 4
+                y0 = max(0, int(ys.min()) - pad)
+                y1 = min(rgba.shape[0], int(ys.max()) + pad + 1)
+                x0 = max(0, int(xs.min()) - pad)
+                x1 = min(rgba.shape[1], int(xs.max()) + pad + 1)
+                rgba = rgba[y0:y1, x0:x1]
 
-        rgb = cv2.cvtColor(resized, cv2.COLOR_BGR2RGB)
-        if cut_outer_bg:
-            try:
-                gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
-                bright = (gray >= 232).astype(np.uint8) * 255
-                ff_mask = np.zeros((new_h + 2, new_w + 2), dtype=np.uint8)
-                seeds = [(x, 0) for x in range(0, new_w, max(1, new_w // 24))] + [
-                    (x, new_h - 1) for x in range(0, new_w, max(1, new_w // 24))
-                ] + [(0, y) for y in range(0, new_h, max(1, new_h // 24))] + [
-                    (new_w - 1, y) for y in range(0, new_h, max(1, new_h // 24))
-                ]
-                for sx, sy in seeds:
-                    if bright[sy, sx] == 255 and ff_mask[sy + 1, sx + 1] == 0:
-                        cv2.floodFill(bright, ff_mask, (sx, sy), 128, loDiff=0, hiDiff=0, flags=4 | (255 << 8))
-                outer_bg = ff_mask[1:-1, 1:-1] == 255
-                bg_ratio = float(np.count_nonzero(outer_bg)) / max(float(new_w * new_h), 1.0)
-                if 0.08 <= bg_ratio <= 0.75:
-                    alpha = np.full((new_h, new_w, 1), 255, dtype=np.uint8)
-                    alpha[outer_bg] = 0
-                    rgba = np.ascontiguousarray(np.dstack([rgb, alpha]))
-                    return QPixmap.fromImage(QImage(rgba.data, new_w, new_h, new_w * 4, QImage.Format_RGBA8888).copy())
-            except Exception:
-                pass
+        # 3) 목표 세로 높이(target_height 우선) 또는 가로 폭(target_width)에 맞춰 리사이즈
+        ch, cw = rgba.shape[:2]
+        if target_height > 0:
+            scale = target_height / float(max(ch, 1))
+        elif target_width > 0:
+            scale = target_width / float(max(cw, 1))
+        else:
+            scale = 1.0
 
-        rgb_c = np.ascontiguousarray(rgb)
-        return QPixmap.fromImage(QImage(rgb_c.data, new_w, new_h, new_w * 3, QImage.Format_RGB888).copy())
+        new_w = max(1, int(round(cw * scale)))
+        new_h = max(1, int(round(ch * scale)))
+        interp = cv2.INTER_LINEAR if scale > 1.0 else cv2.INTER_AREA
+        resized = np.ascontiguousarray(cv2.resize(rgba, (new_w, new_h), interpolation=interp))
+        return QPixmap.fromImage(QImage(resized.data, new_w, new_h, new_w * 4, QImage.Format_RGBA8888).copy())
 
     def _prebake_logo_frames(self, base_pm: QPixmap):
         self._logo_frames = []
@@ -1020,10 +1309,10 @@ class LobbyUiMixin:
             self._logo_frames.append(base_pm.transformed(tr, Qt.SmoothTransformation))
 
     def _build_lobby_page(self) -> QWidget:
-        page = QWidget()
+        page = ChristmasLobbyWidget()
         page.setObjectName("lobby_page")
+        self.lobby_page = page
         page.setStyleSheet("""
-            QWidget#lobby_page { background-color: #ffffff; }
             QPushButton#btn_practice_main {
                 background-color: #16a34a; color: #ffffff; border: none;
                 border-radius: 10px; font-size: 17px; font-weight: bold;
@@ -1040,7 +1329,7 @@ class LobbyUiMixin:
             }
             QPushButton#btn_ai_solo_main:hover { background-color: #6d28d9; }
             QPushButton#btn_gear_main, QPushButton#btn_char_swap_main {
-                color: #1f2937; background-color: #f3f4f6;
+                color: #1f2937; background-color: rgba(243, 244, 246, 235);
                 border: 1px solid #d1d5db; border-radius: 8px; font-size: 20px;
             }
             QPushButton#btn_gear_main:hover, QPushButton#btn_char_swap_main:hover {
@@ -1049,27 +1338,27 @@ class LobbyUiMixin:
         """)
 
         self.lbl_papa = QLabel(page)
+        self.lbl_papa.setAttribute(Qt.WA_TranslucentBackground, True)
         self.lbl_papa.setStyleSheet("background: transparent;")
-        papa_pm = self._load_lobby_pixmap("papa.png", target_width=360, cut_outer_bg=True)
-        if not papa_pm.isNull():
-            self.lbl_papa.setPixmap(papa_pm)
-            self.lbl_papa.setFixedSize(papa_pm.size())
-        else:
-            self.lbl_papa.setText("papa.png 없음")
-            self.lbl_papa.adjustSize()
 
         self.lbl_logo = QLabel(page)
         self.lbl_logo.setAlignment(Qt.AlignCenter)
+        self.lbl_logo.setAttribute(Qt.WA_TranslucentBackground, True)
         self.lbl_logo.setStyleSheet("background: transparent;")
-        self.logo_base_pm = self._load_lobby_pixmap("logo.png", target_width=520, cut_outer_bg=True)
-        if not self.logo_base_pm.isNull():
-            self._prebake_logo_frames(self.logo_base_pm)
-            self.lbl_logo.setPixmap(self.logo_base_pm)
-            self.lbl_logo.setFixedSize(self.logo_base_pm.size())
-        else:
-            self.lbl_logo.setText("청춘을쳐라! 게이트볼!")
-            self.lbl_logo.setStyleSheet("color: #111827; font-size: 30px; font-weight: bold;")
-            self.lbl_logo.adjustSize()
+
+        # papa.png의 넓은 빈 여백을 자동 제거(trim_transparent=True)하고 세로 620px로 시원하게 확대!
+        self._papa_lobby_pm = self._load_lobby_pixmap(
+            "papa.png", cut_outer_bg=True, target_height=620, trim_transparent=True
+        )
+        self._lee_lobby_pm = self._load_lobby_pixmap(
+            "boss_lee", cut_outer_bg=True, target_height=620, trim_transparent=True
+        )
+        self._sanka_lobby_pm = self._load_lobby_pixmap(
+            "sanka.png", cut_outer_bg=True, target_height=650, trim_transparent=True
+        )
+        self._papa_logo_pm = self._load_lobby_pixmap("logo.png", target_width=340, cut_outer_bg=True)
+        self._sanka_logo_pm = self._load_lobby_pixmap("logo_sanka-.png", target_width=330, cut_outer_bg=True)
+        self._refresh_lobby_character_visuals()
 
         self.btn_gear = QPushButton("⚙", page)
         self.btn_gear.setObjectName("btn_gear_main")
@@ -1130,16 +1419,60 @@ class LobbyUiMixin:
         self.game_mode = mode_name
         self.enter_game_setup_page()
 
+    def _refresh_lobby_character_visuals(self):
+        """선택된 캐릭터(김사장 / 이경영 / 카리나)에 맞춰 로비 배경·캐릭터 일러스트·로고 적용"""
+        ch = getattr(self, "selected_character", "kim")
+        is_karina = (ch == "karina")
+        if hasattr(self, "lobby_page") and hasattr(self.lobby_page, "set_christmas_mode"):
+            self.lobby_page.set_christmas_mode(is_karina)
+
+        if is_karina:
+            char_pm = getattr(self, "_sanka_lobby_pm", QPixmap())
+        elif ch == "lee":
+            char_pm = getattr(self, "_lee_lobby_pm", QPixmap())
+        else:
+            char_pm = getattr(self, "_papa_lobby_pm", QPixmap())
+        if char_pm.isNull():
+            char_pm = getattr(self, "_papa_lobby_pm", QPixmap())
+
+        if hasattr(self, "lbl_papa"):
+            if not char_pm.isNull():
+                self.lbl_papa.setPixmap(char_pm)
+                self.lbl_papa.setFixedSize(char_pm.size())
+            else:
+                self.lbl_papa.setText("캐릭터 이미지 없음")
+                self.lbl_papa.adjustSize()
+
+        logo_pm = getattr(self, "_sanka_logo_pm", QPixmap()) if is_karina else getattr(self, "_papa_logo_pm", QPixmap())
+        if logo_pm.isNull():
+            logo_pm = getattr(self, "_papa_logo_pm", QPixmap())
+
+        self.logo_base_pm = logo_pm
+        if hasattr(self, "lbl_logo"):
+            if not self.logo_base_pm.isNull():
+                self._prebake_logo_frames(self.logo_base_pm)
+                self.lbl_logo.setPixmap(self.logo_base_pm)
+                self.lbl_logo.setFixedSize(self.logo_base_pm.size())
+            else:
+                txt_col = "#fef08a" if is_karina else "#111827"
+                self.lbl_logo.setText("청춘을쳐라! 게이트볼!")
+                self.lbl_logo.setStyleSheet(f"color: {txt_col}; font-size: 30px; font-weight: bold;")
+                self.lbl_logo.adjustSize()
+
     def _refresh_lobby_char_badge(self):
         ch = getattr(self, "selected_character", "kim")
-        name_txt = "이경영" if ch == "lee" else "김사장"
+        name_map = {"kim": "김사장", "lee": "이경영", "karina": "★ 카리나"}
+        name_txt = name_map.get(ch, "김사장")
         if hasattr(self, "btn_char_swap"):
             self.btn_char_swap.setToolTip(f"캐릭터 변경 (현재: {name_txt})")
         if hasattr(self, "lbl_cur_char_badge"):
             self.lbl_cur_char_badge.setText(f"현재: {name_txt}")
-            bg = "#eff6ff" if ch == "lee" else "#f0fdf4"
-            fg = "#1d4ed8" if ch == "lee" else "#15803d"
-            bd = "#93c5fd" if ch == "lee" else "#86efac"
+            style_map = {
+                "kim": ("#f0fdf4", "#15803d", "#86efac"),
+                "lee": ("#eff6ff", "#1d4ed8", "#93c5fd"),
+                "karina": ("#991b1b", "#fef08a", "#fca5a5"),
+            }
+            bg, fg, bd = style_map.get(ch, style_map["kim"])
             self.lbl_cur_char_badge.setStyleSheet(
                 f"background-color: {bg}; color: {fg}; border: 1px solid {bd}; "
                 "border-radius: 6px; font-size: 11px; font-weight: bold; padding: 3px 8px;"
@@ -1172,8 +1505,10 @@ class LobbyUiMixin:
             b.move(cur_x, btn_y)
             cur_x += b.width() + gap
 
-        papa_x, papa_y = (pw - self.lbl_papa.width()) // 2 - 30, max(120, ph - self.lbl_papa.height() - 86)
-        logo_x, logo_y = (pw - self.lbl_logo.width()) // 2, max(36, int(ph * 0.08))
+        # 중앙에는 캐릭터 일러스트가 시원하게 보이고, 타이틀 로고는 좌측 상단(28, 24)에 배치
+        papa_x, papa_y = (pw - self.lbl_papa.width()) // 2, max(90, ph - self.lbl_papa.height() - 86)
+        logo_x, logo_y = 28, 24
+
         self.lbl_papa.raise_()
         self.lbl_logo.raise_()
         for b in btns:
@@ -1186,6 +1521,9 @@ class LobbyUiMixin:
         if self._is_closing or self.stack.currentWidget() is not self.lobby_page:
             return
         self._stop_all_animations()
+        if hasattr(self.lobby_page, "resume_if_needed"):
+            self.lobby_page.resume_if_needed()
+
         (papa_tx, papa_ty), (logo_tx, logo_ty) = self._layout_lobby_widgets()
         pw, ph = max(self.lobby_page.width(), self.width()), max(self.lobby_page.height(), self.height())
 
@@ -1251,14 +1589,24 @@ class LobbyUiMixin:
         dlg = CharacterSelectDialog(self.plys_dir, cur_ch, cur_gl, self)
         if dlg.exec_() == QDialog.Accepted:
             new_ch, new_gl = dlg.result_selection()
+            char_changed = (new_ch != cur_ch)
             if hasattr(self, "apply_selected_character"):
                 self.apply_selected_character(new_ch, new_gl)
             else:
                 self.selected_character = new_ch
                 self.lee_wear_glasses = new_gl
+                self._refresh_lobby_character_visuals()
             self._refresh_lobby_char_badge()
-            self._layout_lobby_widgets()
             self._save_user_settings()
+
+            # 캐릭터가 바뀌었으면 로비에서 다시 캐릭터 이미지와 로고가 시원하게 튀어나오도록 재생!
+            if self.stack.currentWidget() is self.lobby_page:
+                if char_changed:
+                    QTimer.singleShot(20, self._play_lobby_intro_animation)
+                else:
+                    (papa_xy, logo_xy) = self._layout_lobby_widgets()
+                    self.lbl_papa.move(*papa_xy)
+                    self.lbl_logo.move(*logo_xy)
 
     def open_settings_dialog(self):
         prev_cam = self._current_cam_settings()
@@ -1275,13 +1623,16 @@ class LobbyUiMixin:
             on_cam_change=self._apply_cam_settings,
             cam2_debug_enabled=cur_debug,
             on_debug_change=getattr(self, "_set_cam2_debug_enabled", None),
+            sfx_volume=int(getattr(self, "sfx_volume", self.music_volume)),
+            tts_volume=int(getattr(self, "tts_volume", 85)),
         )
         if dlg.exec_() == QDialog.Accepted:
-            res_str, w, h, new_vol = dlg.selected_settings()
+            res_str, w, h, _new_vol = dlg.selected_settings()
+            audio_cfg = dlg.selected_audio_settings()
             cam_cfg = dlg.selected_cam_settings()
             self.res_text = res_str
             self.apply_window_size(w, h)
-            self._apply_new_volume(new_vol)
+            self._apply_audio_settings(**audio_cfg)
             self.cam_brightness = int(cam_cfg["brightness"])
             self.cam_auto_exposure = bool(cam_cfg["auto_exposure"])
             self.cam_exposure = int(cam_cfg["exposure"])
@@ -1305,6 +1656,11 @@ class LobbyUiMixin:
         if self._is_transitioning:
             return
         self._cancel_plant_scan(clear=True)
+        self._calibration_commit_pending = False
+        self._pending_floor_zero = None
+        self._pending_terrain_tm = None
+        self._pending_plant_scan_commit = None
+        self._pending_cam2_fb_dirty = False
         self._is_transitioning = True
         self._held_actions.clear()
         self._stop_all_animations()

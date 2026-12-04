@@ -109,7 +109,7 @@ class Cam2BallDetectorTests(unittest.TestCase):
         M_bgr2 = h.get_M_bgr2()
         img = _make_base_cam2_frame()
         cv2.circle(img, (240, 350), 5, (248, 248, 248), -1)
-        cv2.circle(img, (380, 180), 6, (10, 130, 245), -1)
+        cv2.circle(img, (380, 180), 6, (215, 45, 165), -1)
 
         _, found, _ = h._detect_ball_on_cam2(bgr2=img, M_bgr2=M_bgr2, use_local_first=False)
         self.assertTrue(found)
@@ -440,10 +440,10 @@ class Cam2BallDetectorTests(unittest.TestCase):
         M1 = cv2.getPerspectiveTransform(np.array(h.pts, dtype=np.float32), dst_warp)
         M2 = cv2.getPerspectiveTransform(np.array(h.pts2, dtype=np.float32), dst_warp)
 
-        # Orange ball partially occluded right behind red gate in CAM1, yellow pole in center, CAM2 misses
+        # Purple AI ball partially occluded right behind red gate in CAM1, yellow pole in center, CAM2 misses
         bgr1 = np.full((480, 640, 3), (45, 95, 35), dtype=np.uint8)
         cv2.rectangle(bgr1, (314, 225), (326, 255), (0, 225, 255), -1)  # yellow pole distraction
-        cv2.circle(bgr1, (220, 289), 6, (10, 130, 245), -1)  # orange ball near gate
+        cv2.circle(bgr1, (220, 289), 6, (215, 45, 165), -1)  # purple ball near gate
         cv2.rectangle(bgr1, (195, 290), (245, 298), (35, 35, 220), -1)  # red gate occluding lower part
         cv2.circle(bgr1, (160, 340), 5, (250, 250, 250), -1)  # white ball
 

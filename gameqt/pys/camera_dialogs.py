@@ -11,7 +11,7 @@ import cv2
 import numpy as np
 from pyvistaqt import QtInteractor
 
-from PyQt5.QtCore import Qt
+from PyQt5.QtCore import Qt, pyqtSignal
 from PyQt5.QtGui import QImage, QPixmap
 from PyQt5.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QComboBox, QSlider, QPushButton, QCheckBox,
@@ -287,6 +287,8 @@ class HybridCameraReceiver:
 class Cam2DebugDashboard(QWidget):
     """음성 대시보드와 동일한 도킹/플로팅 패널 형태의 CAM2 실시간 공 추적 디버그 대시보드."""
 
+    ai_color_changed = pyqtSignal(str)
+
     VIEW_NAMES = (
         "01 ROI",
         "02 Gates",
@@ -297,6 +299,15 @@ class Cam2DebugDashboard(QWidget):
         "07 Gate occlusion",
         "08 Gate search",
         "09 Final",
+    )
+    EXTRA_VIEW_NAMES = ("10 AI Color Mask",)
+    AI_COLOR_CHOICES = (
+        ("보라 (PURPLE) ★기본", "PURPLE"),
+        ("주황 (ORANGE)", "ORANGE"),
+        ("하늘 (CYAN)", "CYAN"),
+        ("갈색 (BROWN)", "BROWN"),
+        ("보라+하늘 동시 비교", "BOTH"),
+        ("보라+하늘+갈색 비교", "TEST_3"),
     )
 
     def __init__(self, parent=None, on_rescan=None):
@@ -328,7 +339,7 @@ class Cam2DebugDashboard(QWidget):
         lbl_mode.setStyleSheet("font-weight: bold;")
         self.cmb_view = QComboBox()
         self.cmb_view.addItem("전체 9단계 (3×3)")
-        for name in self.VIEW_NAMES:
+        for name in self.VIEW_NAMES + self.EXTRA_VIEW_NAMES:
             self.cmb_view.addItem(name)
 
         self.btn_rescan = QPushButton("↻ 게이트 재스캔")
@@ -339,6 +350,18 @@ class Cam2DebugDashboard(QWidget):
         ctrl_row.addWidget(self.cmb_view, 1)
         ctrl_row.addWidget(self.btn_rescan)
         layout.addLayout(ctrl_row)
+
+        color_row = QHBoxLayout()
+        color_row.setSpacing(6)
+        lbl_ai_col = QLabel("AI 공 테스트:")
+        lbl_ai_col.setStyleSheet("font-weight: bold;")
+        self.cmb_ai_color = QComboBox()
+        for label_txt, key in self.AI_COLOR_CHOICES:
+            self.cmb_ai_color.addItem(label_txt, key)
+        self.cmb_ai_color.currentIndexChanged.connect(self._on_ai_color_changed)
+        color_row.addWidget(lbl_ai_col)
+        color_row.addWidget(self.cmb_ai_color, 1)
+        layout.addLayout(color_row)
 
         self.lbl_telemetry = QLabel("CAM2 대기 중...")
         self.lbl_telemetry.setStyleSheet("color: #94a3b8; font-size: 11px; font-weight: bold;")
@@ -372,6 +395,15 @@ class Cam2DebugDashboard(QWidget):
         )
         self.debug_log_view.setPlaceholderText("CAM2 검출 모드 전환, 좌표 및 게이트 재스캔 로그가 표시됩니다.")
         layout.addWidget(self.debug_log_view)
+
+    def selected_ai_color(self) -> str:
+        val = self.cmb_ai_color.currentData() if hasattr(self, "cmb_ai_color") else None
+        return str(val or "PURPLE")
+
+    def _on_ai_color_changed(self, _idx: int) -> None:
+        code = self.selected_ai_color()
+        self.append_log(f"AI 공 색상 테스트 모드 변경: {self.cmb_ai_color.currentText()} ({code})")
+        self.ai_color_changed.emit(code)
 
     def _handle_rescan(self):
         self.append_log("게이트 마스크 수동 재스캔 요청")
@@ -472,6 +504,8 @@ class SettingsDialog(QDialog):
         on_cam_change=None,
         cam2_debug_enabled: bool = False,
         on_debug_change=None,
+        sfx_volume: int = None,
+        tts_volume: int = None,
     ):
         super().__init__(parent)
         self.setWindowTitle("환경 설정 (해상도 · 사운드 · 웹캠)")
@@ -500,24 +534,14 @@ class SettingsDialog(QDialog):
         layout.addWidget(self.cmb_res)
         layout.addSpacing(12)
 
-        vol_hdr = QHBoxLayout()
-        lbl_vol_title = QLabel("배경음악 / 효과음 소리 크기:")
-        lbl_vol_title.setStyleSheet("font-weight: bold;")
-        self.lbl_vol_val = QLabel(f"{current_vol}%" if current_vol > 0 else "음소거 (0%)")
-        self.lbl_vol_val.setStyleSheet("font-weight: bold; color: #16a34a;")
-        vol_hdr.addWidget(lbl_vol_title)
-        vol_hdr.addStretch()
-        vol_hdr.addWidget(self.lbl_vol_val)
-        layout.addLayout(vol_hdr)
+        init_bgm = int(np.clip(int(current_vol), 0, 100))
+        init_sfx = int(np.clip(int(current_vol if sfx_volume is None else sfx_volume), 0, 100))
+        init_tts = int(np.clip(int(85 if tts_volume is None else tts_volume), 0, 100))
 
-        self.sld_vol = QSlider(Qt.Horizontal)
-        self.sld_vol.setRange(0, 100)
-        self.sld_vol.setSingleStep(5)
-        self.sld_vol.setPageStep(10)
-        self.sld_vol.setValue(int(np.clip(current_vol, 0, 100)))
-        self.sld_vol.valueChanged.connect(self._on_vol_changed)
-        layout.addWidget(self.sld_vol)
-        layout.addSpacing(14)
+        self.sld_vol, self.lbl_vol_val = self._add_volume_slider(layout, "배경음악 (BGM):", init_bgm)
+        self.sld_sfx_vol, self.lbl_sfx_vol_val = self._add_volume_slider(layout, "효과음 (캐릭터 · 샷):", init_sfx)
+        self.sld_tts_vol, self.lbl_tts_vol_val = self._add_volume_slider(layout, "AI 비서 목소리 (로키):", init_tts)
+        layout.addSpacing(12)
 
         cam_hdr = QHBoxLayout()
         lbl_cam_title = QLabel("웹캠 밝기 (CAM1 · CAM2 동시):")
@@ -609,18 +633,50 @@ class SettingsDialog(QDialog):
         self.sld_exp.blockSignals(False)
         self._on_cam_ui_changed()
 
-    def _on_vol_changed(self, val: int):
+    @staticmethod
+    def _update_vol_label(label: QLabel, val: int) -> None:
         if val <= 0:
-            self.lbl_vol_val.setText("음소거 (0%)")
-            self.lbl_vol_val.setStyleSheet("font-weight: bold; color: #dc2626;")
+            label.setText("음소거 (0%)")
+            label.setStyleSheet("font-weight: bold; color: #dc2626;")
         else:
-            self.lbl_vol_val.setText(f"{val}%")
-            self.lbl_vol_val.setStyleSheet("font-weight: bold; color: #16a34a;")
+            label.setText(f"{val}%")
+            label.setStyleSheet("font-weight: bold; color: #16a34a;")
+
+    def _add_volume_slider(self, parent_layout, title: str, init_val: int):
+        hdr = QHBoxLayout()
+        lbl_title = QLabel(title)
+        lbl_title.setStyleSheet("font-weight: bold;")
+        lbl_val = QLabel()
+        self._update_vol_label(lbl_val, init_val)
+        hdr.addWidget(lbl_title)
+        hdr.addStretch()
+        hdr.addWidget(lbl_val)
+        parent_layout.addLayout(hdr)
+
+        sld = QSlider(Qt.Horizontal)
+        sld.setRange(0, 100)
+        sld.setSingleStep(5)
+        sld.setPageStep(10)
+        sld.setValue(int(np.clip(init_val, 0, 100)))
+        sld.valueChanged.connect(lambda v, target=lbl_val: self._update_vol_label(target, v))
+        parent_layout.addWidget(sld)
+        parent_layout.addSpacing(6)
+        return sld, lbl_val
+
+    def _on_vol_changed(self, val: int):
+        self._update_vol_label(self.lbl_vol_val, val)
 
     def selected_settings(self):
         text = self.cmb_res.currentText()
         w, h = map(int, text.split("x"))
         return text, w, h, int(self.sld_vol.value())
+
+    def selected_audio_settings(self) -> dict:
+        return {
+            "bgm_volume": int(self.sld_vol.value()),
+            "sfx_volume": int(self.sld_sfx_vol.value()),
+            "tts_volume": int(self.sld_tts_vol.value()),
+        }
 
     def _on_debug_btn_clicked(self):
         new_state = not self._debug_open

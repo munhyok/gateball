@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from gateball_agent.conversation import ConversationManager
 from gateball_agent.tools import GateballToolRegistry
@@ -14,8 +14,52 @@ from gateball_agent.tools import GateballToolRegistry
 SYSTEM_PROMPT = (
     "당신은 두산 M0609 협동로봇 미니 게이트볼 게임의 공식 AI 심판이자 캐스터 '로키(ROKEY)'입니다. "
     "항상 한국어로 친절하고 생동감 있게 2~3문장 이내로 답변하세요. "
+    "사용자가 게임 시작(예: 게임 시작해줘, 연습 모드 시작, AI 대결 시작, AI 솔로 시작, 바로 시작)을 요청하면 "
+    "반드시 `start_game` Tool을 호출해 GUI에 시작 명령을 전달하세요. "
     "점수, 턴 기록, 공 위치, 로봇 F/T 충격량 등 사실 정보는 반드시 제공된 Tool을 호출해 확인한 값만 말하고 추측하지 마세요."
 )
+
+
+def _parse_start_game_request(user_text: str) -> Optional[Dict[str, Any]]:
+    """음성/채팅 문장에서 게임 시작 의도와 모드·옵션을 추출합니다."""
+    lowered = user_text.strip().lower()
+    if not lowered:
+        return None
+    # 정보 질의/취소 문장은 시작 명령으로 오인하지 않음
+    if any(k in lowered for k in ("점수", "스코어", "규칙", "룰", "상태", "몇 대", "몇대", "충격", "어떻게", "방법", "취소")):
+        return None
+
+    has_target = any(k in lowered for k in ("게임", "경기", "모드", "대결", "대전", "솔로", "연습", "시뮬", "game"))
+    has_action = any(
+        k in lowered
+        for k in ("시작", "켜", "실행", "열어", "하자", "할래", "플레이", "스타트", "고고", "start", "begin", "play")
+    )
+    if not (has_target and has_action):
+        return None
+
+    if any(k in lowered for k in ("솔로", "solo", "시뮬", "자동 경기", "자동경기")):
+        mode = "AI_SOLO"
+    elif any(k in lowered for k in ("ai", "대결", "대전", "vs", "상대")):
+        mode = "AI_VS_HUMAN"
+    else:
+        mode = "PRACTICE"
+
+    difficulty = "NORMAL"
+    if any(k in lowered for k in ("쉬움", "쉬운", "초급", "easy")):
+        difficulty = "EASY"
+    elif any(k in lowered for k in ("어려", "고급", "상급", "hard")):
+        difficulty = "HARD"
+
+    first_turn = "AI_BOT" if any(k in lowered for k in ("ai 선공", "ai선공", "로봇 선공", "로봇선공", "ai 먼저", "로봇 먼저")) else "HUMAN"
+    quick_start = any(
+        k in lowered for k in ("바로", "즉시", "스킵", "건너뛰", "이전 세팅", "이전세팅", "기존 세팅", "빠른", "quick")
+    )
+    return {
+        "mode": mode,
+        "difficulty": difficulty,
+        "first_turn": first_turn,
+        "quick_start": quick_start,
+    }
 
 
 def _load_openai_key() -> str:
@@ -54,13 +98,14 @@ class RokeyAgent:
         max_turns: int = 6,
         idle_timeout_sec: float = 10.0,
         tools: Optional[GateballToolRegistry] = None,
+        on_ui_command: Optional[Callable[[str, Dict[str, Any]], None]] = None,
     ) -> None:
         self.model = model
         self.conversation = ConversationManager(
             max_turns=max_turns,
             idle_timeout_sec=idle_timeout_sec,
         )
-        self.tools = tools or GateballToolRegistry()
+        self.tools = tools or GateballToolRegistry(on_ui_command=on_ui_command)
         self.api_key = _load_openai_key()
         self._client = None
 
@@ -143,7 +188,21 @@ class RokeyAgent:
         return reply
 
     def _fallback_reply(self, user_text: str, game_id: Optional[str]) -> str:
-        """OPENAI_API_KEY가 없을 때도 MongoDB 실데이터로 기본 응답을 제공합니다."""
+        """OPENAI_API_KEY가 없을 때도 MongoDB 실데이터 조회 및 게임 시작 제어 응답을 제공합니다."""
+        start_req = _parse_start_game_request(user_text)
+        if start_req is not None:
+            result = json.loads(self.tools.start_game(**start_req))
+            if not result.get("ok"):
+                return f"[로컬 응답] 게임 시작 명령을 전달하지 못했습니다: {result.get('error', '알 수 없는 오류')}"
+            mode_labels = {
+                "PRACTICE": "혼자 연습 모드",
+                "AI_VS_HUMAN": "AI 대결 모드",
+                "AI_SOLO": "AI SOLO 모드",
+            }
+            label = mode_labels.get(result.get("game_mode", "PRACTICE"), "게이트볼")
+            suffix = " (저장 세팅 빠른 시작)" if result.get("quick_start") else ""
+            return f"[로컬 응답] {label}{suffix}로 게임을 시작합니다!"
+
         lowered = user_text.lower()
         if any(k in lowered for k in ("점수", "스코어", "상태", "누가", "몇 대", "몇대")):
             data = json.loads(self.tools.get_current_game_status(game_id))

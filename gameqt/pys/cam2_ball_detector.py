@@ -16,11 +16,63 @@ class Cam2BallDetector:
     NORMAL_P2 = 10
     PARTIAL_P1 = 80
     PARTIAL_P2 = 5
-    S_MAX = 60
-    V_MIN = 100
-    MIN_CONTRAST = 20
+    S_MAX = 52
+    V_MIN = 125
+    MIN_CONTRAST = 24
     GATE_MARGIN = 15
     BBOX_PAD_PX = 6
+
+    AI_COLOR_SPECS = {
+        "ORANGE": {
+            "label": "ORANGE",
+            "hsv_lo": [3, 80, 75],
+            "hsv_hi": [22, 255, 255],
+            "h_eval_min": 2.0,
+            "h_eval_max": 22.0,
+            "s_eval_min": 75.0,
+            "bgr": (0, 140, 255),
+        },
+        "PURPLE": {
+            "label": "PURPLE",
+            "hsv_lo": [124, 60, 55],
+            "hsv_hi": [148, 255, 255],
+            "h_eval_min": 122.0,
+            "h_eval_max": 150.0,
+            "s_eval_min": 55.0,
+            "bgr": (235, 80, 210),
+        },
+        "CYAN": {
+            "label": "CYAN",
+            "hsv_lo": [90, 75, 130],
+            "hsv_hi": [104, 255, 255],
+            "h_eval_min": 89.0,
+            "h_eval_max": 106.0,
+            "s_eval_min": 70.0,
+            "bgr": (255, 220, 40),
+        },
+        "BROWN": {
+            "label": "BROWN",
+            "hsv_lo": [4, 55, 35],
+            "hsv_hi": [24, 220, 175],
+            "h_eval_min": 2.0,
+            "h_eval_max": 25.0,
+            "s_eval_min": 45.0,
+            "bgr": (50, 105, 175),
+        },
+    }
+
+    @classmethod
+    def resolve_ai_colors(cls, ai_color_mode: str = "PURPLE") -> tuple[str, ...]:
+        mode = str(ai_color_mode or "PURPLE").strip().upper()
+        if mode in ("BOTH", "PURPLE_CYAN", "TEST_BOTH"):
+            return ("PURPLE", "CYAN")
+        if mode in ("TEST_3", "COMPARE3", "ALL_TEST"):
+            return ("PURPLE", "CYAN", "BROWN")
+        if mode == "ALL":
+            return ("ORANGE", "PURPLE", "CYAN", "BROWN")
+        if mode in cls.AI_COLOR_SPECS:
+            return (mode,)
+        return ("PURPLE",)
 
     def __init__(self):
         self._cache_sig = None
@@ -56,8 +108,8 @@ class Cam2BallDetector:
             hsv_crop, [165, 60, 50], [179, 255, 255]
         )
         orange = cls._band(hsv_crop, [8, 65, 70], [36, 255, 255]) & ~pole
-        pink = cls._band(hsv_crop, [145, 65, 50], [169, 255, 255])
-        blue = cls._band(hsv_crop, [100, 65, 55], [136, 255, 255])
+        pink = cls._band(hsv_crop, [147, 65, 50], [169, 255, 255])
+        blue = cls._band(hsv_crop, [100, 65, 55], [126, 255, 255])
 
         masks = {
             "PINK": pink,
@@ -362,21 +414,22 @@ class Cam2BallDetector:
         passed.sort(key=lambda item: item["score"], reverse=True)
         return passed
 
-    def _evaluate_orange_candidate(
+    def _evaluate_ai_color_candidate(
         self,
         x: float,
         y: float,
         r: float,
         partial: bool,
-        orange_enh: np.ndarray,
+        color_enh: np.ndarray,
         h_u8: np.ndarray,
         s_u8: np.ndarray,
-        orange_bool: np.ndarray,
+        color_bool: np.ndarray,
         roi_crop: np.ndarray,
         occ_crop: np.ndarray,
         near_crop: np.ndarray,
+        spec: dict,
     ):
-        h, w = orange_enh.shape
+        h, w = color_enh.shape
         ix, iy = int(x), int(y)
         if not (0 <= ix < w and 0 <= iy < h and roi_crop[iy, ix]):
             return None
@@ -407,8 +460,8 @@ class Cam2BallDetector:
         if n < 5 or frac < (0.25 if partial else 0.85):
             return None
 
-        om = orange_bool[y0:y1, x0:x1]
-        ratio = float(np.count_nonzero(om & vis)) / float(n)
+        cm = color_bool[y0:y1, x0:x1]
+        ratio = float(np.count_nonzero(cm & vis)) / float(n)
         if ratio < (0.42 if partial else 0.50):
             return None
 
@@ -419,24 +472,24 @@ class Cam2BallDetector:
         ring_n = int(np.count_nonzero(ring))
         if ring_n < 8:
             return None
-        ring_orange = float(np.count_nonzero(om & ring)) / float(ring_n)
-        if ring_orange > 0.35:
+        ring_color = float(np.count_nonzero(cm & ring)) / float(ring_n)
+        if ring_color > 0.35:
             return None
 
         sat = float(np.median(s_u8[y0:y1, x0:x1][vis]))
         hue = float(np.median(h_u8[y0:y1, x0:x1][vis]))
-        if sat < 75.0 or not (2.0 <= hue <= 22.0):
+        if sat < float(spec["s_eval_min"]) or not (float(spec["h_eval_min"]) <= hue <= float(spec["h_eval_max"])):
             return None
 
-        enh_p = orange_enh[y0:y1, x0:x1]
+        enh_p = color_enh[y0:y1, x0:x1]
         contrast = float(np.median(enh_p[vis]) - np.median(enh_p[ring]))
         if contrast < 20.0:
             return None
 
-        score = ratio + min(contrast, 120.0) / 120.0 + 0.25 * min(sat / 255.0, 1.0) - 0.5 * ring_orange
+        score = ratio + min(contrast, 120.0) / 120.0 + 0.25 * min(sat / 255.0, 1.0) - 0.5 * ring_color
         conf = float(
             np.clip(
-                0.45 * ratio + 0.35 * min(contrast, 100.0) / 100.0 + 0.20 * min(sat / 220.0, 1.0) - 0.25 * ring_orange,
+                0.45 * ratio + 0.35 * min(contrast, 100.0) / 100.0 + 0.20 * min(sat / 220.0, 1.0) - 0.25 * ring_color,
                 0.0,
                 1.0,
             )
@@ -445,6 +498,8 @@ class Cam2BallDetector:
             "x": float(x),
             "y": float(y),
             "r": float(r),
+            "color": spec["label"],
+            "hue": hue,
             "ratio": ratio,
             "contrast": contrast,
             "sat": sat,
@@ -453,35 +508,94 @@ class Cam2BallDetector:
             "mode": "PARTIAL" if partial else "NORMAL",
         }
 
-    def _detect_orange_in_crop(
+    def _evaluate_orange_candidate(
         self,
+        x: float,
+        y: float,
+        r: float,
+        partial: bool,
+        orange_enh: np.ndarray,
+        h_u8: np.ndarray,
+        s_u8: np.ndarray,
+        orange_bool: np.ndarray,
+        roi_crop: np.ndarray,
+        occ_crop: np.ndarray,
+        near_crop: np.ndarray,
+    ):
+        return self._evaluate_ai_color_candidate(
+            x,
+            y,
+            r,
+            partial,
+            orange_enh,
+            h_u8,
+            s_u8,
+            orange_bool,
+            roi_crop,
+            occ_crop,
+            near_crop,
+            self.AI_COLOR_SPECS["ORANGE"],
+        )
+
+    def _build_ai_color_features(
+        self,
+        color_name: str,
         crop: np.ndarray,
         hsv_crop: np.ndarray,
+        grass: np.ndarray,
+        occ_crop: np.ndarray,
+        pole: np.ndarray,
+        roi_crop: np.ndarray,
+        white_ball_crop=None,
+    ):
+        spec = self.AI_COLOR_SPECS[color_name]
+        raw = self._band(hsv_crop, spec["hsv_lo"], spec["hsv_hi"])
+        b16 = crop[:, :, 0].astype(np.int16)
+        g16 = crop[:, :, 1].astype(np.int16)
+        r16 = crop[:, :, 2].astype(np.int16)
+        if color_name == "PURPLE":
+            grass_cut = grass
+            score_16 = np.minimum(b16 - g16, r16 - g16)
+        elif color_name == "CYAN":
+            # 초록 잔디(G >= B) 완전히 제외하고 진짜 하늘색(B > G, H>=90, V>=130)만 통과
+            grass_cut = g16 >= b16
+            score_16 = np.minimum(b16 - r16, (b16 - g16) + 35)
+        elif color_name == "BROWN":
+            grass_cut = grass
+            # 갈색은 R이 B보다 높고 밝기(V<=175)가 중간 이하인 영역
+            score_16 = np.where(np.maximum(np.maximum(b16, g16), r16) <= 185, r16 - b16, 0)
+        else:
+            grass_cut = grass
+            score_16 = np.minimum(r16 - b16, (g16 - b16) << 1)
+
+        mask = raw & roi_crop & ~grass_cut & ~occ_crop & ~pole
+        if white_ball_crop is not None:
+            cv2.circle(mask, (int(round(white_ball_crop[0])), int(round(white_ball_crop[1]))), 9, 0, -1)
+        enh = cv2.GaussianBlur(np.clip(score_16, 0, 255).astype(np.uint8), (3, 3), 0.8)
+        return mask, enh, spec
+
+    def _detect_single_ai_color_in_crop(
+        self,
+        color_name: str,
+        crop: np.ndarray,
+        hsv_crop: np.ndarray,
+        grass: np.ndarray,
+        pole: np.ndarray,
         roi_crop: np.ndarray,
         occ_crop: np.ndarray,
         near_crop: np.ndarray,
         near_regions: list,
         white_ball_crop=None,
     ):
-        """AI 대결 모드용 주황 공을 R-B 억제 + Hough(NORMAL/PARTIAL) + 윤곽선 백업으로 검출한다."""
-        grass = self._band(hsv_crop, [34, 42, 15], [94, 255, 245])
-        pole = self._band(hsv_crop, [23, 80, 70], [40, 255, 255])
-        orange = self._band(hsv_crop, [3, 80, 75], [22, 255, 255])
-        mask = orange & roi_crop & ~grass & ~occ_crop & ~pole
-        if white_ball_crop is not None:
-            cv2.circle(mask, (int(round(white_ball_crop[0])), int(round(white_ball_crop[1]))), 9, 0, -1)
-
-        orange_bool = mask > 0
+        mask, color_enh, spec = self._build_ai_color_features(
+            color_name, crop, hsv_crop, grass, occ_crop, pole, roi_crop, white_ball_crop=white_ball_crop
+        )
+        color_bool = mask > 0
         rh, rw = roi_crop.shape[:2]
-        r16 = crop[:, :, 2].astype(np.int16)
-        g16 = crop[:, :, 1].astype(np.int16)
-        b16 = crop[:, :, 0].astype(np.int16)
-        orange_score_16 = np.minimum(r16 - b16, (g16 - b16) << 1)
-        orange_enh = cv2.GaussianBlur(np.clip(orange_score_16, 0, 255).astype(np.uint8), (3, 3), 0.8)
         h_u8 = hsv_crop[:, :, 0]
         s_u8 = hsv_crop[:, :, 1]
 
-        def _hough_orange(regions, partial: bool):
+        def _hough_color(regions, partial: bool):
             hits = []
             p1 = 70 if partial else 100
             p2 = 5 if partial else 9
@@ -490,7 +604,7 @@ class Cam2BallDetector:
                 if min(w, h) < 5:
                     continue
                 circles = cv2.HoughCircles(
-                    orange_enh[y0 : y0 + h, x0 : x0 + w],
+                    color_enh[y0 : y0 + h, x0 : x0 + w],
                     cv2.HOUGH_GRADIENT,
                     1,
                     min_dist,
@@ -512,24 +626,23 @@ class Cam2BallDetector:
                         continue
                     ri = max(1, int(np.ceil(gr))) if partial else 1
                     if not np.any(
-                        orange_bool[max(0, iy - ri) : min(rh, iy + ri + 1), max(0, ix - ri) : min(rw, ix + ri + 1)]
+                        color_bool[max(0, iy - ri) : min(rh, iy + ri + 1), max(0, ix - ri) : min(rw, ix + ri + 1)]
                     ):
                         continue
-                    cand = self._evaluate_orange_candidate(
-                        gx, gy, gr, partial, orange_enh, h_u8, s_u8, orange_bool, roi_crop, occ_crop, near_crop
+                    cand = self._evaluate_ai_color_candidate(
+                        gx, gy, gr, partial, color_enh, h_u8, s_u8, color_bool, roi_crop, occ_crop, near_crop, spec
                     )
                     if cand is not None:
                         hits.append(cand)
             hits.sort(key=lambda item: item["score"], reverse=True)
             return hits
 
-        cands = _hough_orange([(0, 0, rw, rh)], False)
+        cands = _hough_color([(0, 0, rw, rh)], False)
         if not cands and near_regions:
-            cands = _hough_orange(near_regions, True)
+            cands = _hough_color(near_regions, True)
         if cands:
-            return cands
+            return cands, mask
 
-        # Hough 미검출 시(모션 블러 등) 정제 윤곽선 백업
         k_small = np.ones((3, 3), np.uint8)
         clean_m = cv2.morphologyEx(cv2.morphologyEx(mask, cv2.MORPH_OPEN, k_small), cv2.MORPH_CLOSE, k_small)
         cnts, _ = cv2.findContours(clean_m, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
@@ -553,6 +666,7 @@ class Cam2BallDetector:
             cx, cy = m["m10"] / m["m00"], m["m01"] / m["m00"]
             bx0, by0, bw, bh = cv2.boundingRect(cnt)
             roi_s = float(np.mean(s_u8[by0 : by0 + bh, bx0 : bx0 + bw]))
+            roi_h = float(np.median(h_u8[by0 : by0 + bh, bx0 : bx0 + bw]))
             circ_score = float(np.clip((circ - 0.28) / 0.57, 0.0, 1.0))
             area_score = 1.0 if (15.0 <= area <= 260.0) else float(np.clip(area / 15.0, 0.1, 1.0))
             color_score = float(np.clip(roi_s / 180.0, 0.1, 1.0))
@@ -560,10 +674,63 @@ class Cam2BallDetector:
             if conf < 0.25:
                 continue
             score = conf * (0.7 + 0.3 * min(area / 60.0, 2.0))
-            cands.append({"x": float(cx), "y": float(cy), "r": max(2.0, float(np.sqrt(area / np.pi))), "conf": conf, "score": float(score), "mode": "CONTOUR"})
+            cands.append(
+                {
+                    "x": float(cx),
+                    "y": float(cy),
+                    "r": max(2.0, float(np.sqrt(area / np.pi))),
+                    "color": spec["label"],
+                    "hue": roi_h,
+                    "sat": roi_s,
+                    "conf": conf,
+                    "score": float(score),
+                    "mode": "CONTOUR",
+                }
+            )
 
         cands.sort(key=lambda item: item["score"], reverse=True)
-        return cands
+        return cands, mask
+
+    def _detect_orange_in_crop(
+        self,
+        crop: np.ndarray,
+        hsv_crop: np.ndarray,
+        roi_crop: np.ndarray,
+        occ_crop: np.ndarray,
+        near_crop: np.ndarray,
+        near_regions: list,
+        white_ball_crop=None,
+        ai_color_mode: str = "PURPLE",
+        return_mask_view: bool = False,
+    ):
+        """AI 대결/색상 테스트용(주황·보라·하늘) 공 검출."""
+        grass = self._band(hsv_crop, [34, 42, 15], [94, 255, 245])
+        pole = self._band(hsv_crop, [23, 80, 70], [40, 255, 255])
+        colors = self.resolve_ai_colors(ai_color_mode)
+
+        all_cands = []
+        mask_bgr = np.zeros((*roi_crop.shape[:2], 3), dtype=np.uint8) if return_mask_view else None
+        for cname in colors:
+            cands, mask = self._detect_single_ai_color_in_crop(
+                cname,
+                crop,
+                hsv_crop,
+                grass,
+                pole,
+                roi_crop,
+                occ_crop,
+                near_crop,
+                near_regions,
+                white_ball_crop=white_ball_crop,
+            )
+            all_cands.extend(cands)
+            if mask_bgr is not None:
+                mask_bgr[mask > 0] = self.AI_COLOR_SPECS[cname]["bgr"]
+
+        all_cands.sort(key=lambda item: item["score"], reverse=True)
+        if return_mask_view:
+            return all_cands, mask_bgr
+        return all_cands
 
     def _prep_patch(self, patch_bgr: np.ndarray, patch_roi: np.ndarray):
         hsv_p = cv2.cvtColor(patch_bgr, cv2.COLOR_BGR2HSV)
@@ -601,11 +768,21 @@ class Cam2BallDetector:
         else:
             cv2.putText(final_bgr, "NOT FOUND", (12, 22), 0, 0.58, (0, 0, 255), 2)
 
-        for oc in (orange_raw_cands or [])[:1]:
+        seen_colors = set()
+        for oc in (orange_raw_cands or []):
+            cname = str(oc.get("color", "ORANGE") or "ORANGE").upper()
+            if cname in seen_colors:
+                continue
+            seen_colors.add(cname)
             ox = round(float(oc["x"]) - rx0)
             oy = round(float(oc["y"]) - ry0)
-            cv2.circle(final_bgr, (ox, oy), 6, (0, 140, 255), 1)
-            cv2.putText(final_bgr, "AI", (ox + 7, oy - 4), 0, 0.4, (0, 165, 255), 1)
+            spec = self.AI_COLOR_SPECS.get(cname, self.AI_COLOR_SPECS["ORANGE"])
+            bgr_col = spec["bgr"]
+            cv2.circle(final_bgr, (ox, oy), max(5, round(float(oc.get("r", 6.0)))), bgr_col, 2)
+            tag = "AI" if cname == "ORANGE" else cname[:1]
+            hue_val = oc.get("hue")
+            lbl = f"{tag} {float(oc.get('conf', 0.0)):.2f}" + (f" H{hue_val:.0f}" if hue_val is not None else "")
+            cv2.putText(final_bgr, lbl, (ox + 7, oy - 4), 0, 0.38, bgr_col, 1)
         return final_bgr
 
     def _build_debug_views(
@@ -620,6 +797,7 @@ class Cam2BallDetector:
         debug_circles: list,
         best_crop_cand,
         orange_crop_cands: list,
+        ai_mask_bgr: np.ndarray | None = None,
     ) -> dict:
         """test2.py와 동일한 9단계 디버그 뷰(BGR)를 생성한다."""
         roi_bgr = cv2.bitwise_and(crop, crop, mask=roi_crop)
@@ -650,7 +828,7 @@ class Cam2BallDetector:
         orange_raw = [dict(oc, x=oc["x"] + rx0, y=oc["y"] + ry0) for oc in orange_crop_cands]
         final_bgr = self.build_final_view(gates_bgr, best_raw, orange_raw)
 
-        return {
+        views = {
             "01 ROI": roi_bgr,
             "02 Gates": gates_bgr,
             "03 Green suppression": enh_bgr,
@@ -661,6 +839,9 @@ class Cam2BallDetector:
             "08 Gate search": near_bgr,
             "09 Final": final_bgr,
         }
+        if ai_mask_bgr is not None:
+            views["10 AI Color Mask"] = ai_mask_bgr
+        return views
 
     def detect(
         self,
@@ -670,6 +851,7 @@ class Cam2BallDetector:
         refresh_gates: bool = False,
         detect_orange: bool = False,
         include_debug_views: bool = False,
+        ai_color_mode: str = "PURPLE",
     ):
         """원본 CAM2 프레임에서 공 후보(원본 좌표계) 리스트를 반환한다."""
         t0 = time.perf_counter()
@@ -761,9 +943,10 @@ class Cam2BallDetector:
             )
 
         orange_cands = []
+        ai_mask_bgr = None
         if detect_orange:
             w_crop = (passed[0]["x"], passed[0]["y"]) if passed else None
-            orange_cands = self._detect_orange_in_crop(
+            res_ai = self._detect_orange_in_crop(
                 crop,
                 hsv_crop,
                 roi_crop,
@@ -771,7 +954,13 @@ class Cam2BallDetector:
                 near_crop,
                 near_regions,
                 white_ball_crop=w_crop,
+                ai_color_mode=ai_color_mode,
+                return_mask_view=include_debug_views,
             )
+            if include_debug_views:
+                orange_cands, ai_mask_bgr = res_ai
+            else:
+                orange_cands = res_ai
 
         debug_views = {}
         if include_debug_views:
@@ -786,6 +975,7 @@ class Cam2BallDetector:
                 debug_circles=debug_circles or [],
                 best_crop_cand=passed[0] if passed else None,
                 orange_crop_cands=orange_cands,
+                ai_mask_bgr=ai_mask_bgr,
             )
 
         for oc in orange_cands:

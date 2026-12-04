@@ -16,11 +16,35 @@ from play_loop_mixin import PlayLoopMixin
 
 
 class TurnRulesMixin(PlayLoopMixin):
-    TRACK_BASE_JUMP_MM = 90.0
-    TRACK_MISS_EXPAND_MM = 38.0
+    TRACK_BASE_JUMP_MM = 58.0
+    TRACK_MISS_EXPAND_MM = 28.0
     TRACK_MAX_JUMP_CAP_MM = 280.0
     TRACK_MIN_STEP_MM = 2.5
+    TRACK_SPIKE_JUMP_MM = 26.0
+    TRACK_SPIKE_CLUSTER_MM = 22.0
     AIMING_RESCAN_INTERVAL_S = 1.0
+    POWER_SHOT_CUTIN_DIST_MM = 135.0
+    AIMING_SFX_BY_CHARACTER = {
+        "lee": "mymood.wav",
+    }
+    SHOT_SFX_BY_CHARACTER = {
+        "lee": "youngcha.wav",
+        "karina": "karina.wav",
+    }
+
+    def _play_character_sfx(self, mapping: dict):
+        if not hasattr(self, "_play_sfx_nonblocking"):
+            return
+        char_key = str(getattr(self, "selected_character", "kim") or "kim").lower()
+        wav_name = mapping.get(char_key)
+        if wav_name:
+            self._play_sfx_nonblocking(wav_name)
+
+    def _play_character_aiming_sfx(self):
+        self._play_character_sfx(self.AIMING_SFX_BY_CHARACTER)
+
+    def _play_character_shot_sfx(self):
+        self._play_character_sfx(self.SHOT_SFX_BY_CHARACTER)
 
     def _is_ai_turn(self) -> bool:
         return (
@@ -168,13 +192,23 @@ class TurnRulesMixin(PlayLoopMixin):
         )
         dock.setMinimumWidth(380)
         dash = Cam2DebugDashboard(dock, on_rescan=self._on_cam2_debug_rescan_clicked)
+        dash.ai_color_changed.connect(self._on_cam2_debug_color_changed)
         dock.setWidget(dash)
         self.addDockWidget(Qt.RightDockWidgetArea, dock)
         dock.hide()
         dock.visibilityChanged.connect(self._on_cam2_debug_dock_visibility_changed)
         self.cam2_debug_dock = dock
         self.cam2_debug_dashboard = dash
+        if not hasattr(self, "cam2_ai_color_mode"):
+            self.cam2_ai_color_mode = dash.selected_ai_color()
         return dock
+
+    def _on_cam2_debug_color_changed(self, color_mode: str):
+        self.cam2_ai_color_mode = str(color_mode or "PURPLE").upper()
+        self._last_cam2_debug_render_t = 0.0
+        if self._is_cam2_debug_visible():
+            _, _, _, bgr2, real2, _ = self.get_logical_cam_streams()
+            self._tick_cam2_debug_window(bgr2 if real2 else None, None, force=True)
 
     def _on_cam2_debug_dock_visibility_changed(self, visible: bool):
         if getattr(self, "_is_closing", False):
@@ -221,13 +255,17 @@ class TurnRulesMixin(PlayLoopMixin):
         views = res.get("debug_views") or {}
         if not views:
             return
+        all_ai_cands = list(res.get("orange_candidates") or [])
+        if orange_cand is not None and orange_cand not in all_ai_cands:
+            all_ai_cands.insert(0, orange_cand)
+
         det = getattr(self, "_cam2_ball_detector", None)
         if det is not None and "02 Gates" in views:
             views = dict(views)
             views["09 Final"] = det.build_final_view(
                 views["02 Gates"],
                 cand if b2_found else None,
-                [orange_cand] if orange_cand is not None else [],
+                all_ai_cands,
             )
         elapsed = float(res.get("elapsed_ms", 0.0))
         gates_n = int(res.get("gates_count", 0))
@@ -242,8 +280,21 @@ class TurnRulesMixin(PlayLoopMixin):
         else:
             status = f"NOT FOUND | gates={gates_n} | {elapsed:.1f}ms"
             badge = {"found": False, "mode": "NONE", "conf": 0.0, "elapsed_ms": elapsed}
-        if orange_cand is not None:
-            status += f" | AI=({orange_cand['x']:.0f},{orange_cand['y']:.0f})"
+
+        if all_ai_cands:
+            seen_c = set()
+            ai_parts = []
+            for oc in all_ai_cands:
+                cname = str(oc.get("color", "ORANGE") or "ORANGE").upper()
+                if cname in seen_c:
+                    continue
+                seen_c.add(cname)
+                hue_str = f" H{oc['hue']:.0f}/S{oc.get('sat', 0):.0f}" if "hue" in oc else ""
+                ai_parts.append(f"{cname}({oc['conf']:.2f}{hue_str})")
+            status += " | " + " ".join(ai_parts)
+        else:
+            test_mode = str(getattr(self, "cam2_ai_color_mode", "PURPLE") or "PURPLE").upper()
+            status += f" | {test_mode}: NONE"
         dash.update_views(views, status, badge_info=badge)
         self._last_cam2_debug_render_t = time.monotonic()
 
@@ -328,13 +379,15 @@ class TurnRulesMixin(PlayLoopMixin):
             else (getattr(self, "game_mode", "PRACTICE") == "AI_VS_HUMAN")
         )
         prior_raw = getattr(self, raw_attr, None) if use_local_first else None
+        ai_color_mode = str(getattr(self, "cam2_ai_color_mode", "PURPLE") or "PURPLE").upper()
         res = det.detect(
             bgr,
             pts,
             prior_raw_px=prior_raw,
             refresh_gates=dirty,
-            detect_orange=is_dual,
+            detect_orange=bool(is_dual or include_debug_views),
             include_debug_views=include_debug_views,
+            ai_color_mode=ai_color_mode,
         )
 
         pole_known = bool(
@@ -359,6 +412,26 @@ class TurnRulesMixin(PlayLoopMixin):
         final_xy = fallback_xy
         chosen_cand = None
 
+        # 직전 추적 위치 근처 후보를 우선해 원거리 반사광/오탐지로 점프하는 현상 억제
+        track_ref_xy = None
+        if use_local_first or (
+            getattr(self, "ever_ball_found", False)
+            and phase in ("AIMING", "ROBOT_APPROACH", "WAIT_SETTLE", "BALL_ROLLING", "HAZARD_HOLD")
+        ):
+            track_ref_xy = getattr(self, "_traj_last_valid_xy", prior_xy)
+
+        rock_polys = [
+            obj.get("polygon_mm")
+            for obj in (getattr(self, "locked_plants", None) or [])
+            if str(obj.get("name", "")).lower() == "rock" and len(obj.get("polygon_mm") or []) >= 3
+        ]
+        opp_ball_xy = (
+            getattr(self, "ai_locked_ball_xy_mm", None)
+            if (is_dual and not (hasattr(self, "_is_ai_turn") and self._is_ai_turn()))
+            else None
+        )
+
+        valid_white_cands = []
         for cand in res["candidates"]:
             uv, lin_xy, xy_mm = self._raw_px_to_warp_and_mm(cam_tag, cand["x"], cand["y"], M_bgr)
             if pole_known:
@@ -369,6 +442,31 @@ class TurnRulesMixin(PlayLoopMixin):
                     if cam_tag == "CAM2":
                         self._cam2_pole_px = uv
                     continue
+            # 고정 바위(rock) 폴리곤 내부의 원거리 반사광 오탐은 제외하되, 직전 궤적이 근처에서 접근 중이거나 경계 밖(<22mm 해저드)은 허용
+            dist_ref = (
+                float(np.hypot(xy_mm[0] - float(track_ref_xy[0]), xy_mm[1] - float(track_ref_xy[1])))
+                if track_ref_xy is not None
+                else None
+            )
+            in_rock_interior = False
+            if rock_polys and hasattr(self, "_point_to_polygon_dist_mm"):
+                in_rock_interior = any(self._point_to_polygon_dist_mm(xy_mm[0], xy_mm[1], poly) <= 0.0 for poly in rock_polys)
+            if in_rock_interior:
+                if (dist_ref is None or dist_ref > 42.0) or float(cand.get("conf", 0.0)) < 0.72:
+                    continue
+            if opp_ball_xy is not None and float(np.hypot(xy_mm[0] - opp_ball_xy[0], xy_mm[1] - opp_ball_xy[1])) < 14.0:
+                continue
+
+            rank_score = float(cand["score"])
+            if in_rock_interior:
+                rank_score -= 0.9
+            if dist_ref is not None:
+                rank_score -= min(1.5, dist_ref / 45.0)
+            valid_white_cands.append((rank_score, cand, uv, lin_xy, xy_mm))
+
+        if valid_white_cands:
+            valid_white_cands.sort(key=lambda item: item[0], reverse=True)
+            _, cand, uv, lin_xy, xy_mm = valid_white_cands[0]
             found = True
             warp_px = uv
             final_xy = xy_mm
@@ -383,7 +481,6 @@ class TurnRulesMixin(PlayLoopMixin):
             prev_c = float(getattr(self, "_ball_confidence", 0.0) or 0.0)
             self._ball_confidence = max(float(cand["conf"]), 0.80 * prev_c + 0.20 * float(cand["conf"]))
             self._ball_last_seen_ts = time.monotonic()
-            break
 
         if not found:
             setattr(self, raw_attr, None)
@@ -609,6 +706,16 @@ class TurnRulesMixin(PlayLoopMixin):
                 self._cam2_offset_mm = (ox, oy)
                 c2_corr = (float(np.clip(c2_xy[0] + ox, -220.0, 220.0)), float(np.clip(c2_xy[1] + oy, -220.0, 220.0)))
 
+        if ok1 and ok2 and check_jump:
+            # 양쪽 카메라가 모두 잡혔을 때 급격한 단일-캠 튐(>=26mm)이 반대쪽과 불일치하면 안정 좌표 우선
+            ref_d2 = float(np.hypot(c2_corr[0] - lx, c2_corr[1] - ly))
+            ref_d1 = float(np.hypot(float(c1_xy[0]) - lx, float(c1_xy[1]) - ly))
+            cam12_gap = float(np.hypot(c2_corr[0] - float(c1_xy[0]), c2_corr[1] - float(c1_xy[1])))
+            if ref_d2 >= self.TRACK_SPIKE_JUMP_MM and cam12_gap > 35.0 and ref_d1 < ref_d2 * 0.65:
+                if update_active_cam:
+                    self._active_cam_source = "CAM1"
+                return True, (float(c1_xy[0]), float(c1_xy[1])), "CAM1"
+
         # 공 트래킹 메인: CAM2 우선 (CAM1 로봇팔 간섭 회피), CAM2 미검출/미연결 시에만 CAM1 폴백
         if ok2:
             if update_active_cam:
@@ -707,10 +814,14 @@ class TurnRulesMixin(PlayLoopMixin):
                 o2_found = bool(getattr(self, "_latest_c2_orange_found", False))
                 need_cam1 = (not c2_ok) or (not o2_found)
         else:
-            c2_ok, _, _ = self._fuse_dual_cameras_for(
+            c2_ok, c2_corr_chk, _ = self._fuse_dual_cameras_for(
                 False, c1_xy, c2_found, c2_xy, check_jump=check_jump, update_active_cam=False
             )
             need_cam1 = not c2_ok
+            if c2_ok and check_jump:
+                lx_chk, ly_chk = getattr(self, "_traj_last_valid_xy", self._active_ball_xy())
+                if float(np.hypot(c2_corr_chk[0] - lx_chk, c2_corr_chk[1] - ly_chk)) >= self.TRACK_SPIKE_JUMP_MM:
+                    need_cam1 = True
 
         c1_res = None
         c1_cand = None
@@ -810,6 +921,16 @@ class TurnRulesMixin(PlayLoopMixin):
         self._aim_reacquire_streak = 0
         self._set_active_ball_xy((nx, ny))
         self._init_live_trajectory((nx, ny))
+        prev_xy = (
+            getattr(self, "_prev_ai_turn_ball_xy_mm", None)
+            if (self._is_dual_ball_mode() and self._is_ai_turn())
+            else getattr(self, "_prev_turn_ball_xy_mm", None)
+        )
+        if hasattr(self, "_check_ball_hazard_and_recommend") and hasattr(self, "_enter_phase_hazard_hold"):
+            hazard = self._check_ball_hazard_and_recommend((nx, ny), prev_xy)
+            if hazard.get("is_hazard"):
+                self._enter_phase_hazard_hold(hazard)
+                return True
         spin = getattr(self, "ai_ball_spin_deg", 0.0) if (self._is_dual_ball_mode() and self._is_ai_turn()) else self.ball_spin_deg
         self._set_active_ball_actor_pose(nx, ny, roll_deg=spin)
         self._sync_address_rig_and_guide()
@@ -822,8 +943,11 @@ class TurnRulesMixin(PlayLoopMixin):
         self._traj_points_mm = [(sx, sy)]
         self._traj_last_valid_xy = (sx, sy)
         self._traj_smooth_xy = (sx, sy)
+        self._traj_vel_xy = (0.0, 0.0)
+        self._traj_pending_spike = None
         self._traj_missed_frames = 0
         self._traj_event_log = ""
+        self._nice_shot_cutin_shown_this_turn = False
         self._roll_path_mm = [(sx, sy)]
         self._roll_cum_dist = np.array([0.0], dtype=np.float32)
 
@@ -832,16 +956,54 @@ class TurnRulesMixin(PlayLoopMixin):
             self._init_live_trajectory(self.locked_ball_xy_mm)
         if not fused_found:
             self._traj_missed_frames += 1
+            vx, vy = getattr(self, "_traj_vel_xy", (0.0, 0.0))
+            self._traj_vel_xy = (0.75 * vx, 0.75 * vy)
+            if self._traj_missed_frames >= 2:
+                self._traj_pending_spike = None
             return False
 
+        nx, ny = float(fused_xy[0]), float(fused_xy[1])
+        lx, ly = self._traj_last_valid_xy
+        vx, vy = getattr(self, "_traj_vel_xy", (0.0, 0.0))
+        px_pred, py_pred = lx + vx, ly + vy
+        d_last = float(np.hypot(nx - lx, ny - ly))
+        d_pred = float(np.hypot(nx - px_pred, ny - py_pred))
+        jump = min(d_last, d_pred)
+        missed_prev = int(getattr(self, "_traj_missed_frames", 0))
+
+        # 한 프레임짜리 반사광/오탐 급점프(>=26mm)는 2프레임 연속 일관성 확인 전까지 경로에 반영하지 않음
+        snap_on_confirm = False
+        if jump >= self.TRACK_SPIKE_JUMP_MM and missed_prev < 2:
+            pending = getattr(self, "_traj_pending_spike", None)
+            if pending is not None and float(np.hypot(nx - pending[0], ny - pending[1])) <= self.TRACK_SPIKE_CLUSTER_MM:
+                self._traj_pending_spike = None
+                snap_on_confirm = True
+            else:
+                self._traj_pending_spike = (nx, ny)
+                return False
+
+        self._traj_pending_spike = None
         self._traj_missed_frames = 0
-        px_s, py_s = getattr(self, "_traj_smooth_xy", self._traj_last_valid_xy)
-        sx = 0.65 * float(fused_xy[0]) + 0.35 * px_s
-        sy = 0.65 * float(fused_xy[1]) + 0.35 * py_s
+        if snap_on_confirm:
+            sx, sy = nx, ny
+        else:
+            px_s, py_s = getattr(self, "_traj_smooth_xy", (lx, ly))
+            sx = 0.60 * nx + 0.40 * px_s
+            sy = 0.60 * ny + 0.40 * py_s
         self._traj_smooth_xy = (sx, sy)
 
-        lx, ly = self._traj_last_valid_xy
-        if float(np.hypot(sx - lx, sy - ly)) >= self.TRACK_MIN_STEP_MM:
+        step_x, step_y = sx - lx, sy - ly
+        step_norm = float(np.hypot(step_x, step_y))
+        new_vx = 0.55 * step_x + 0.45 * vx
+        new_vy = 0.55 * step_y + 0.45 * vy
+        v_mag = float(np.hypot(new_vx, new_vy))
+        if v_mag > 32.0:
+            scale = 32.0 / v_mag
+            new_vx *= scale
+            new_vy *= scale
+        self._traj_vel_xy = (float(new_vx), float(new_vy))
+
+        if step_norm >= self.TRACK_MIN_STEP_MM:
             prev_stage = self._active_target_stage()
             self._check_gateball_segment((lx, ly), (sx, sy), render_ring=True)
             if self._active_target_stage() > prev_stage:
@@ -1092,7 +1254,7 @@ class TurnRulesMixin(PlayLoopMixin):
         if hasattr(self, "_update_hazard_drop_marker"):
             self._update_hazard_drop_marker((rx, ry), visible=True, render_now=False)
 
-        ball_tag = "주황공(AI)" if (self._is_dual_ball_mode() and self._is_ai_turn()) else "공"
+        ball_tag = "보라공(AI)" if (self._is_dual_ball_mode() and self._is_ai_turn()) else "공"
         self._show_loading_overlay(
             title=f"⚠ {hazard['reason']} — 로봇 접근 불가",
             desc=f"파란 원 추천 위치 ({rx:.0f}, {ry:.0f})로 {ball_tag}을 옮겨주세요{prev_hint}",
@@ -1112,7 +1274,13 @@ class TurnRulesMixin(PlayLoopMixin):
             if (self._is_dual_ball_mode() and self._is_ai_turn())
             else getattr(self, "_prev_turn_ball_xy_mm", None)
         )
-        hazard = self._check_ball_hazard_and_recommend(self._active_ball_xy(), prev_xy)
+        cur_xy = self._active_ball_xy()
+        active_hazard = getattr(self, "_active_hazard_info", None) or {}
+        hazard = self._check_ball_hazard_and_recommend(cur_xy, prev_xy)
+        if not hazard["is_hazard"] and active_hazard.get("robot_blocked") and active_hazard.get("blocked_xy") is not None:
+            b_xy = active_hazard["blocked_xy"]
+            if float(np.hypot(float(cur_xy[0]) - float(b_xy[0]), float(cur_xy[1]) - float(b_xy[1]))) < 25.0:
+                hazard = dict(active_hazard)
         if not hazard["is_hazard"]:
             self._active_hazard_info = None
             if hasattr(self, "_update_hazard_drop_marker"):
@@ -1184,7 +1352,8 @@ class TurnRulesMixin(PlayLoopMixin):
         else:
             self.lbl_top_banner.hide()
         self._set_play_ctrl_visible(not is_ai)
-        self.player_rig.state = "address"
+        if getattr(self.player_rig, "state", "address") != "celebrate":
+            self.player_rig.state = "address"
         self.player_rig.set_visibility(True)
         self._sync_address_rig_and_guide()
         self._apply_striking_perspective_camera()
@@ -1192,8 +1361,7 @@ class TurnRulesMixin(PlayLoopMixin):
         self.play_plotter.render()
         if hasattr(self, "_on_phase_changed"):
             self._on_phase_changed("AIMING")
-        if (not is_ai) and getattr(self, "selected_character", "kim") == "lee" and hasattr(self, "_play_sfx_nonblocking"):
-            self._play_sfx_nonblocking("mymood.wav")
+        self._play_character_aiming_sfx()
 
     def toggle_turn_owner(self):
         if getattr(self, "game_mode", "PRACTICE") != "AI_VS_HUMAN":
@@ -1232,8 +1400,7 @@ class TurnRulesMixin(PlayLoopMixin):
         self._set_aim_guide_visible(False)
         self._set_play_ctrl_visible(False)
         self.player_rig.trigger_swing()
-        if (not from_ai) and getattr(self, "selected_character", "kim") == "lee" and hasattr(self, "_play_sfx_nonblocking"):
-            self._play_sfx_nonblocking("youngcha.wav")
+        self._play_character_shot_sfx()
         self._update_rule_board_ui()
         self.lbl_top_banner.hide()
         self._update_phase_status_ui()
@@ -1282,7 +1449,10 @@ class TurnRulesMixin(PlayLoopMixin):
         if is_sim_shot or not hasattr(self, "_traj_points_mm") or len(self._traj_points_mm) < 2:
             path = [start_pt, end_pt]
         else:
+            prev_st = self._active_target_stage()
             self._check_gateball_segment(self._traj_last_valid_xy, end_pt, render_ring=False)
+            if self._active_target_stage() > prev_st and not getattr(self, "_traj_event_log", ""):
+                self._traj_event_log = f"⛳ {prev_st}게이트 통과! (+1점)" if prev_st in (1, 2, 3) else "🏆 골스틱 명중! (+2점)"
             path = list(self._traj_points_mm)
             if np.hypot(end_pt[0] - path[-1][0], end_pt[1] - path[-1][1]) >= 1.5:
                 path.append(end_pt)
@@ -1292,7 +1462,23 @@ class TurnRulesMixin(PlayLoopMixin):
             cum_d.append(cum_d[-1] + float(np.hypot(path[i][0] - path[i - 1][0], path[i][1] - path[i - 1][1])))
         self._roll_path_mm = path
         self._roll_cum_dist = np.array(cum_d, dtype=np.float32)
-        self.roll_duration_s = float(np.clip(cfg.ROLL_BASE_SEC + float(self._roll_cum_dist[-1]) / cfg.ROLL_DIST_DIVISOR, cfg.ROLL_MIN_SEC, cfg.ROLL_MAX_SEC))
+        total_roll_mm = float(self._roll_cum_dist[-1])
+        self.roll_duration_s = float(np.clip(cfg.ROLL_BASE_SEC + total_roll_mm / cfg.ROLL_DIST_DIVISOR, cfg.ROLL_MIN_SEC, cfg.ROLL_MAX_SEC))
+
+        # 사람 턴일 때 게이트/골폴 통과 컷인이 아직 안 떴다면:
+        # - 강타(135mm 이상) 시 'power' 나이스샷 컷인 (이경영은 ingame_logo3)
+        # - 못 친 샷(게이트 미통과 & 135mm 미만)이고 이경영 선택 시 'miss' 컷인 (ingame_boss_lee + ingame_logo1)
+        if (
+            not self._is_ai_turn()
+            and not getattr(self, "_nice_shot_cutin_shown_this_turn", False)
+            and hasattr(self, "trigger_nice_shot_cutin")
+        ):
+            if total_roll_mm >= self.POWER_SHOT_CUTIN_DIST_MM:
+                self._nice_shot_cutin_shown_this_turn = True
+                self.trigger_nice_shot_cutin("power")
+            elif getattr(self, "selected_character", "kim") == "lee":
+                self._nice_shot_cutin_shown_this_turn = True
+                self.trigger_nice_shot_cutin("miss")
 
         self.loading_overlay.hide()
         self.player_rig.set_visibility(False)
@@ -1404,6 +1590,9 @@ class TurnRulesMixin(PlayLoopMixin):
                     else:
                         self.score += 1
                         self.next_target_stage += 1
+                        if hasattr(self, "trigger_nice_shot_cutin"):
+                            self._nice_shot_cutin_shown_this_turn = True
+                            self.trigger_nice_shot_cutin("gate")
                     self._update_rule_board_ui()
                     self._update_target_highlight_ring(render_now=render_ring)
                     if hasattr(self, "_on_gate_progressed"):
@@ -1427,6 +1616,9 @@ class TurnRulesMixin(PlayLoopMixin):
                     else:
                         self.score += 2
                         self.next_target_stage = 5
+                        if hasattr(self, "trigger_nice_shot_cutin"):
+                            self._nice_shot_cutin_shown_this_turn = True
+                            self.trigger_nice_shot_cutin("pole")
                     self._update_rule_board_ui()
                     self._update_target_highlight_ring(render_now=render_ring)
                     if hasattr(self, "_on_gate_progressed"):
@@ -1584,6 +1776,9 @@ class TurnRulesMixin(PlayLoopMixin):
                 if self._run_terrain_extraction(show_in_setup=False) is False:
                     self._is_transitioning = False
                     return False
+
+        if hasattr(self, "_commit_completed_calibration"):
+            self._commit_completed_calibration()
 
         if not self.ball_found and not self.ever_ball_found:
             self.locked_ball_xy_mm = (-120.0, -120.0)

@@ -26,6 +26,7 @@ class RosBridgeThread(QThread):
 
     agent_status_received = pyqtSignal(str, str, str, str)
     agent_reply_received = pyqtSignal(bool, str, str)
+    ui_command_received = pyqtSignal(dict)
     game_state_received = pyqtSignal(dict)
     game_event_received = pyqtSignal(dict)
     field_scan_received = pyqtSignal(dict)
@@ -81,6 +82,12 @@ class RosBridgeThread(QThread):
             AgentStatus,
             "/agent/status",
             self._on_agent_status,
+            10,
+        )
+        self._node.create_subscription(
+            String,
+            "/agent/ui_command",
+            self._on_ui_command,
             10,
         )
         self._node.create_subscription(
@@ -211,6 +218,14 @@ class RosBridgeThread(QThread):
 
     def _on_agent_status(self, msg: AgentStatus) -> None:
         self.agent_status_received.emit(msg.state, msg.source, msg.text, msg.game_id)
+
+    def _on_ui_command(self, msg: String) -> None:
+        try:
+            data = json.loads(msg.data or "{}")
+            if isinstance(data, dict):
+                self.ui_command_received.emit(data)
+        except Exception:
+            pass
 
     def _on_shot_command(self, msg: ShotCommand) -> None:
         self.shot_command_received.emit(

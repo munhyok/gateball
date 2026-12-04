@@ -43,7 +43,7 @@ class PlantScanMixin:
         self._plant_worker = None
         self._plant_restart_pending = False
         self._plant_close_pending = False
-        self._plant_after_review = "cam2_corners"
+        self._plant_after_review = "ball_5pts"
         self._plant_frames = []
         self._plant_last_raw_ref = None
         self._plant_capture_timer = QTimer(self)
@@ -81,7 +81,7 @@ class PlantScanMixin:
 
     def _enter_plant_scan_step(self):
         self.calib_mode = "webcam"
-        self._update_step_badges(3)
+        self._update_step_badges(4)
         self._set_papa_stage_animated("papa2")
         self.btn_wizard_retry.setText("다시 스캔")
         self.btn_wizard_sub2.hide()
@@ -90,7 +90,7 @@ class PlantScanMixin:
     def _plant_status(self, message, ready=False):
         self._plant_scan_message = message
         if self.stack.currentWidget() is self.setup_page and self.setup_wizard_step == "plants":
-            self._set_papa_dialog("STEP 4 · 식물·암초 인식", message, praise_mode=ready)
+            self._set_papa_dialog("STEP 5 · 식물·암초 인식", message, praise_mode=ready)
             self._style_confirm_button(ready, "결과 확인·확정" if ready else "인식 대기")
             self.btn_wizard_sub2.setText("인식 목록")
             self.btn_wizard_sub2.setVisible(self._plant_scan_result is not None)
@@ -271,19 +271,22 @@ class PlantScanMixin:
             metadata.update({"model_sha256": result["model_sha256"], "model_names": result["model_names"],
                              "homography_raw_cam1_to_map": result["homography_raw_cam1_to_map"],
                              "source": "live_cam1"})
-            save_scan(Path(self.jsons_dir) / "locked_plants.json", result, metadata, self.plant_scan_config)
+            if bool(getattr(self, "_calibration_commit_pending", False)):
+                self._pending_plant_scan_commit = (result, metadata, self.plant_scan_config)
+            else:
+                save_scan(Path(self.jsons_dir) / "locked_plants.json", result, metadata, self.plant_scan_config)
             self.locked_plants = copy.deepcopy(result["objects"])
             self.plants_confirmed = True
             self._play_scene_built = False
-            # Nonessential preview save must not silently invalidate a successful JSON save.
-            preview_path = Path(self.base_dir) / "images" / "plant_scan_last.png"
-            if not cv2.imwrite(str(preview_path), result["preview_bgr"]):
-                print(f"[PlantScan] 미리보기 PNG 저장 실패: {preview_path}", flush=True)
+            if not bool(getattr(self, "_calibration_commit_pending", False)):
+                # Nonessential preview save must not silently invalidate a successful JSON save.
+                preview_path = Path(self.base_dir) / "images" / "plant_scan_last.png"
+                if not cv2.imwrite(str(preview_path), result["preview_bgr"]):
+                    print(f"[PlantScan] 미리보기 PNG 저장 실패: {preview_path}", flush=True)
             if self._plant_after_review == "start_game":
                 self.enter_game_play_page()
             else:
-                self.pts2 = []
-                self._enter_wizard_step("cam2_corners")
+                self._enter_wizard_step("ball_5pts")
         except Exception as exc:
             QMessageBox.warning(self, "식물 배치 확정 실패", str(exc))
 

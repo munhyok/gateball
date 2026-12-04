@@ -14,10 +14,17 @@ FILES = ("encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.t
 
 
 def get_threshold() -> float:
-    threshold = float(os.getenv("KOREAN_WAKE_THRESHOLD", "0.35"))
+    threshold = float(os.getenv("KOREAN_WAKE_THRESHOLD", "0.28"))
     if not math.isfinite(threshold) or not 0 < threshold < 1:
         raise ValueError("KOREAN_WAKE_THRESHOLD must be between 0 and 1")
     return threshold
+
+
+def get_keywords_score() -> float:
+    score = float(os.getenv("KOREAN_WAKE_SCORE", "1.4"))
+    if not math.isfinite(score) or score <= 0:
+        raise ValueError("KOREAN_WAKE_SCORE must be positive")
+    return score
 
 
 def complete(root: Path) -> bool:
@@ -61,9 +68,13 @@ def prepare_models() -> Path:
     return find_models()
 
 
-def make_spotter(threshold: float, root: Path):
+def make_spotter(threshold: float, root: Path, keywords_score: float | None = None):
     import sentencepiece as spm
     import sherpa_onnx
+
+    score = get_keywords_score() if keywords_score is None else float(keywords_score)
+    if not math.isfinite(score) or score <= 0:
+        raise ValueError("keywords_score must be positive")
 
     sp = spm.SentencePieceProcessor(model_file=str(root / "bpe.model"))
     pieces = sp.encode(KEYWORD, out_type=str)
@@ -76,7 +87,7 @@ def make_spotter(threshold: float, root: Path):
         raise ValueError("지원되지 않는 호출어 토큰")
     with tempfile.TemporaryDirectory(prefix="gateball_kws_") as temp:
         keywords = Path(temp) / "keywords.txt"
-        keywords.write_text(" ".join(pieces) + f" :1.0 #{threshold} @{KEYWORD}\n", encoding="utf-8")
+        keywords.write_text(" ".join(pieces) + f" :{score:.2f} #{threshold:.3f} @{KEYWORD}\n", encoding="utf-8")
         return sherpa_onnx.KeywordSpotter(
             tokens=str(root / "tokens.txt"),
             encoder=str(root / "encoder.int8.onnx"),
@@ -84,8 +95,8 @@ def make_spotter(threshold: float, root: Path):
             joiner=str(root / "joiner.int8.onnx"),
             keywords_file=str(keywords),
             num_threads=2,
-            max_active_paths=4,
-            keywords_score=1.0,
+            max_active_paths=6,
+            keywords_score=score,
             keywords_threshold=threshold,
             num_trailing_blanks=1,
             provider="cpu",

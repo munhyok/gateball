@@ -27,10 +27,16 @@ def _finite(val: Any) -> bool:
 class GateballToolRegistry:
     """GateballMongoHandler 기반의 읽기 전용 경기 조회·분석 도구 레지스트리."""
 
-    def __init__(self, mongo_handler: Optional[Any] = None, default_player_id: str = "player_1") -> None:
+    def __init__(
+        self,
+        mongo_handler: Optional[Any] = None,
+        default_player_id: str = "player_1",
+        on_ui_command: Optional[Callable[[str, Dict[str, Any]], None]] = None,
+    ) -> None:
         self._mongo = mongo_handler
         self._last_error: Optional[str] = None
         self.default_player_id = default_player_id
+        self._on_ui_command = on_ui_command
 
     def _get_db(self) -> Optional[Any]:
         if self._mongo is not None:
@@ -427,8 +433,74 @@ class GateballToolRegistry:
         return _to_json({
             "message": (
                 "현재 점수, 턴 기록, 공/게이트 위치, 다음 게이트 거리·추천 각도/파워, "
-                "플레이어/로봇 F/T 충격량 통계, AI 전략 결정, 경기 규칙을 안내할 수 있습니다."
+                "플레이어/로봇 F/T 충격량 통계, AI 전략 결정, 경기 규칙 안내 및 음성 게임 시작 제어를 지원합니다."
             )
+        })
+
+    @staticmethod
+    def _normalize_game_mode(mode: Optional[str]) -> str:
+        raw = str(mode or "PRACTICE").strip().upper()
+        aliases = {
+            "PRACTICE": "PRACTICE",
+            "SOLO_HUMAN": "PRACTICE",
+            "HUMAN": "PRACTICE",
+            "연습": "PRACTICE",
+            "연습모드": "PRACTICE",
+            "AI_VS_HUMAN": "AI_VS_HUMAN",
+            "AI_HUMAN": "AI_VS_HUMAN",
+            "DUAL": "AI_VS_HUMAN",
+            "VS": "AI_VS_HUMAN",
+            "대결": "AI_VS_HUMAN",
+            "AI대결": "AI_VS_HUMAN",
+            "AI_SOLO": "AI_SOLO",
+            "SOLO": "AI_SOLO",
+            "AI": "AI_SOLO",
+            "AI솔로": "AI_SOLO",
+            "시뮬레이션": "AI_SOLO",
+        }
+        return aliases.get(raw, "PRACTICE")
+
+    def start_game(
+        self,
+        mode: str = "PRACTICE",
+        difficulty: str = "NORMAL",
+        first_turn: str = "HUMAN",
+        quick_start: bool = False,
+    ) -> str:
+        """GUI에 게임 시작(로비 -> 설정/바로 시작) UI 제어 명령을 발행합니다."""
+        mode_norm = self._normalize_game_mode(mode)
+        diff_raw = str(difficulty or "NORMAL").strip().upper()
+        diff_norm = diff_raw if diff_raw in ("EASY", "NORMAL", "HARD") else "NORMAL"
+        first_raw = str(first_turn or "HUMAN").strip().upper()
+        first_norm = "AI_BOT" if first_raw in ("AI_BOT", "AI", "BOT", "ROBOT") else "HUMAN"
+        payload: Dict[str, Any] = {
+            "game_mode": mode_norm,
+            "difficulty": diff_norm,
+            "first_turn": first_norm,
+            "quick_start": bool(quick_start),
+        }
+        if self._on_ui_command is None:
+            return _to_json({
+                "ok": False,
+                "dispatched": False,
+                "error": "UI 명령 채널(on_ui_command)이 연결되지 않았습니다.",
+                **payload,
+            })
+        try:
+            self._on_ui_command("START_GAME", payload)
+        except Exception as exc:
+            return _to_json({
+                "ok": False,
+                "dispatched": False,
+                "error": f"UI 시작 명령 전송 실패: {exc}",
+                **payload,
+            })
+        return _to_json({
+            "ok": True,
+            "dispatched": True,
+            "action": "START_GAME",
+            **payload,
+            "message": "GUI에 게임 시작 명령을 전달했습니다.",
         })
 
     def get_openai_schemas(self) -> List[Dict[str, Any]]:
@@ -600,6 +672,40 @@ class GateballToolRegistry:
                     "parameters": {"type": "object", "properties": {}},
                 },
             },
+            {
+                "type": "function",
+                "function": {
+                    "name": "start_game",
+                    "description": (
+                        "사용자가 게임/경기 시작 또는 모드 실행을 요청할 때 GUI에서 게임을 시작합니다. "
+                        "별도 언급이 없으면 PRACTICE 모드로 시작합니다."
+                    ),
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "mode": {
+                                "type": "string",
+                                "enum": ["PRACTICE", "AI_VS_HUMAN", "AI_SOLO"],
+                                "description": "PRACTICE(연습/싱글), AI_VS_HUMAN(AI 대결), AI_SOLO(AI 단독 자동경기/시뮬)",
+                            },
+                            "difficulty": {
+                                "type": "string",
+                                "enum": ["EASY", "NORMAL", "HARD"],
+                                "description": "AI_VS_HUMAN 난이도 (기본 NORMAL)",
+                            },
+                            "first_turn": {
+                                "type": "string",
+                                "enum": ["HUMAN", "AI_BOT"],
+                                "description": "AI_VS_HUMAN 선공 주체 (기본 HUMAN)",
+                            },
+                            "quick_start": {
+                                "type": "boolean",
+                                "description": "'바로 시작', '이전 세팅으로 시작' 등 빠른 시작 요청 시 true",
+                            },
+                        },
+                    },
+                },
+            },
         ]
 
     def dispatch(self, name: str, arguments_json: str) -> str:
@@ -618,6 +724,7 @@ class GateballToolRegistry:
             "analyze_shot_failure": self.analyze_shot_failure,
             "get_gateball_rules": self.get_gateball_rules,
             "get_help": self.get_help,
+            "start_game": self.start_game,
         }
         fn = handlers.get(name)
         if fn is None:

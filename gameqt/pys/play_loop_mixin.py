@@ -826,8 +826,8 @@ class PlayLoopMixin:
                 if is_tee_wait and t_prog > 0.01:
                     cv2.rectangle(vis, (0, 34), (int(out_w * min(1.0, t_prog)), 38), (40, 240, 120), -1)
                 if show_ai_ball:
-                    ai_ok = "🟠 확인" if getattr(self, "ai_ball_found", False) else "🟠 대기"
-                    hdr_ball = f"⛳ 흰공(나) + 주황공(AI {ai_ok})을 시작 위치에 놓으세요! ({int(t_prog * 100)}%)"
+                    ai_ok = "🟣 확인" if getattr(self, "ai_ball_found", False) else "🟣 대기"
+                    hdr_ball = f"⛳ 흰공(나) + 보라공(AI {ai_ok})을 시작 위치에 놓으세요! ({int(t_prog * 100)}%)"
                 else:
                     hdr_ball = (
                         f"⛳ 시작(티샷) 위치에 공을 놓으면 자동 시작됩니다! ({int(t_prog * 100)}%)"
@@ -1013,7 +1013,12 @@ class PlayLoopMixin:
                     self._set_active_ball_actor_pose(fused_xy[0], fused_xy[1], roll_deg=spin_val)
                 else:
                     self._set_ball_actor_pose(fused_xy[0], fused_xy[1], roll_deg=spin_val)
+                active_hazard = getattr(self, "_active_hazard_info", None) or {}
                 is_safe_now, _ = self._is_point_safe_for_robot(fused_xy[0], fused_xy[1])
+                if is_safe_now and active_hazard.get("robot_blocked") and active_hazard.get("blocked_xy") is not None:
+                    b_xy = active_hazard["blocked_xy"]
+                    if float(np.hypot(fused_xy[0] - float(b_xy[0]), fused_xy[1] - float(b_xy[1]))) < 25.0:
+                        is_safe_now = False
                 if is_safe_now:
                     cand_xy = getattr(self, "_hazard_cand_xy", fused_xy)
                     jitter = float(np.hypot(fused_xy[0] - cand_xy[0], fused_xy[1] - cand_xy[1]))

@@ -978,19 +978,24 @@ class MotionControlNode(Node):
 
         ok_plant, reason_plant = self._check_plant_safety_for_shot(ball_xy, aim_deg, self.min_swing_deg)
         if not ok_plant:
-            self._publish_singularity_alert(f"정렬 차단: {reason_plant}", throttle=False)
+            msg = f"정렬 차단: {reason_plant}"
+            self._publish_singularity_alert(msg, throttle=False)
+            self._publish_status("BLOCKED", msg)
             return None
 
         plan = compute_robot_align_pose(ball_xy, aim_deg, surface_z_mm=surf_z, calib=self.calib)
         if not plan["is_reach_valid"]:
             msg = f"작업 반경 초과 ({plan['reach_mm']:.1f}mm): align_xy={plan['align_xy']}"
             self._publish_singularity_alert(msg, throttle=False)
+            self._publish_status("BLOCKED", msg)
             return None
 
         strike_pose = plan["strike_pose"]
         ok_ws, reason_ws = self._check_singularity_and_workspace(strike_pose[:3])
         if not ok_ws:
-            self._publish_singularity_alert(f"정렬 차단: {reason_ws}", throttle=False)
+            msg = f"정렬 차단: {reason_ws}"
+            self._publish_singularity_alert(msg, throttle=False)
+            self._publish_status("BLOCKED", msg)
             return None
 
         self._set_busy(True)

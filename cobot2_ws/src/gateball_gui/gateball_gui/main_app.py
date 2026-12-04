@@ -72,15 +72,61 @@ def _is_interrupt_phrase(text: str) -> bool:
     return norm in {"로키취소", "헬로로키취소", "로키취소해줘", "로키취소해주세요"}
 
 
+def should_listen_followup(reply_text: str) -> bool:
+    """AI 응답에 질문('?')이 포함되어 TTS 종료 후 호출어 없이 이어서 음성을 받을지 판별합니다."""
+    clean = str(reply_text or "").strip()
+    if not clean or clean.startswith("[로컬 오류]"):
+        return False
+    return ("?" in clean) or ("？" in clean)
+
+
+def _auto_followup_enabled() -> bool:
+    raw = os.getenv("VOICE_AUTO_FOLLOWUP", "1").strip().lower()
+    return raw not in ("0", "false", "no", "off")
+
+
 def _wire_voice_and_ros(
     dashboard: DashboardWidget,
     ros_bridge: RosBridgeThread,
     voice_worker: VoiceWorker,
 ) -> None:
-    dashboard.ask_requested.connect(ros_bridge.ask_agent)
+    followup_state = {
+        "pending": False,
+        "armed_at": 0.0,
+        "last_user_reply_idle_at": 0.0,
+    }
+    followup_timer = QTimer(dashboard)
+    followup_timer.setSingleShot(True)
+
+    def _clear_followup() -> None:
+        followup_state["pending"] = False
+        followup_timer.stop()
+
+    def _start_followup_listen() -> None:
+        if voice_worker._agent_speaking.is_set():
+            return
+        voice_worker.set_agent_speaking(False)
+        dashboard.append_log("시스템", "AI 질문에 이어서 말씀해 주세요 (자동 대기).")
+        voice_worker.trigger_followup()
+
+    followup_timer.timeout.connect(_start_followup_listen)
+
+    def _on_manual_ask(text: str, game_id: str, source: str) -> None:
+        _clear_followup()
+        ros_bridge.ask_agent(text, game_id, source)
+
+    def _on_ptt_clicked() -> None:
+        _clear_followup()
+        voice_worker.trigger_ptt()
+
+    def _on_cancel_tts() -> None:
+        _clear_followup()
+        ros_bridge.send_agent_command("CANCEL_TTS")
+
+    dashboard.ask_requested.connect(_on_manual_ask)
     dashboard.wakeword_toggled.connect(voice_worker.set_wakeword_enabled)
-    dashboard.ptt_clicked.connect(voice_worker.trigger_ptt)
-    dashboard.cancel_tts_clicked.connect(lambda: ros_bridge.send_agent_command("CANCEL_TTS"))
+    dashboard.ptt_clicked.connect(_on_ptt_clicked)
+    dashboard.cancel_tts_clicked.connect(_on_cancel_tts)
     dashboard.reset_memory_clicked.connect(lambda: ros_bridge.send_agent_command("RESET_MEMORY"))
 
     def _populate_mics() -> None:
@@ -94,13 +140,19 @@ def _wire_voice_and_ros(
 
     voice_worker.state_changed.connect(dashboard.set_mic_state)
     voice_worker.wake_backend_changed.connect(dashboard.set_wake_mode)
-    voice_worker.interrupt_requested.connect(lambda token: ros_bridge.send_agent_command("BARGE_IN:" + token))
+
+    def _on_interrupt_requested(token: str) -> None:
+        _clear_followup()
+        ros_bridge.send_agent_command("BARGE_IN:" + token)
+
+    voice_worker.interrupt_requested.connect(_on_interrupt_requested)
     voice_worker.interrupt_finished.connect(lambda token: ros_bridge.send_agent_command("BARGE_END:" + token))
     voice_worker.wakeword_detected.connect(
         lambda: dashboard.append_log("시스템", f"'{voice_worker._wake_label}' 감지됨 — 말씀해 주세요.")
     )
 
     def _on_voice_text(text: str, token: str = "") -> None:
+        _clear_followup()
         if _is_interrupt_phrase(text):
             ros_bridge.send_agent_command("CANCEL_TTS")
             if token:
@@ -120,16 +172,42 @@ def _wire_voice_and_ros(
 
     def _on_status(state: str, source: str, text: str, game_id: str) -> None:
         if source == "BARGE_ACK":
+            _clear_followup()
             if voice_worker.acknowledge_interrupt(text):
                 dashboard.set_agent_status("IDLE", "BARGE_ACK", "", game_id)
             return
         voice_worker.set_agent_speaking(state == "SPEAKING")
         dashboard.set_agent_status(state, source, text, game_id)
+        if state == "IDLE":
+            if source == "SYSTEM":
+                _clear_followup()
+            elif source == "USER_REPLY":
+                now = time.monotonic()
+                followup_state["last_user_reply_idle_at"] = now
+                if followup_state["pending"] and _auto_followup_enabled():
+                    armed_age = now - followup_state["armed_at"]
+                    followup_state["pending"] = False
+                    if armed_age <= 60.0:
+                        followup_timer.start(300)
 
     def _on_reply(success: bool, reply_text: str, error_reason: str) -> None:
         if success:
             dashboard.append_log("로키", reply_text)
+            if _auto_followup_enabled() and should_listen_followup(reply_text):
+                now = time.monotonic()
+                if (not voice_worker._agent_speaking.is_set()) and (
+                    now - followup_state["last_user_reply_idle_at"]
+                ) <= 0.8:
+                    followup_state["pending"] = False
+                    followup_timer.start(300)
+                else:
+                    followup_state["pending"] = True
+                    followup_state["armed_at"] = now
+                    dashboard.append_debug_log("질문형 응답('?') 감지 — 발화 종료 후 자동 음성 대기 예약")
+            else:
+                _clear_followup()
         else:
+            _clear_followup()
             dashboard.append_log("로키 오류", error_reason or "응답 생성 실패")
 
     ros_bridge.agent_status_received.connect(_on_status)
@@ -165,6 +243,65 @@ class DashboardMainWindow(QMainWindow):
         if rclpy.ok():
             rclpy.shutdown()
         super().closeEvent(event)
+
+
+def dispatch_voice_start_game(
+    window,
+    mode: str = "PRACTICE",
+    difficulty: str = "NORMAL",
+    first_turn: str = "HUMAN",
+    quick_start: bool = False,
+) -> bool:
+    """음성/채팅 START_GAME 명령을 받아 모달 다이얼로그 없이 게임 설정/시작 화면으로 진입시킵니다."""
+    if getattr(window, "_is_closing", False) or getattr(window, "_is_transitioning", False):
+        return False
+    if (
+        hasattr(window, "stack")
+        and hasattr(window, "play_page")
+        and window.stack.currentWidget() is window.play_page
+        and getattr(window, "turn_phase", "") != "GAME_CLEAR"
+    ):
+        if hasattr(window, "rokey_dashboard"):
+            window.rokey_dashboard.append_log("ROKEY 제어", "이미 경기가 진행 중이어서 새 시작을 건너뛰었습니다.")
+        return False
+
+    mode_norm = str(mode or "PRACTICE").strip().upper()
+    if mode_norm not in ("PRACTICE", "AI_VS_HUMAN", "AI_SOLO"):
+        mode_norm = "PRACTICE"
+    diff_norm = str(difficulty or "NORMAL").strip().upper()
+    if diff_norm not in ("EASY", "NORMAL", "HARD"):
+        diff_norm = "NORMAL"
+    first_norm = str(first_turn or "HUMAN").strip().upper()
+    if first_norm not in ("HUMAN", "AI_BOT"):
+        first_norm = "HUMAN"
+
+    window.game_mode = mode_norm
+    if mode_norm == "AI_VS_HUMAN":
+        window.ai_difficulty = diff_norm
+        window.ai_first_turn = first_norm
+        if hasattr(window, "_save_user_settings"):
+            window._save_user_settings()
+
+    window.enter_game_setup_page()
+    used_quick = False
+    if (
+        quick_start
+        and len(getattr(window, "_saved_pts_backup", [])) >= 4
+        and hasattr(window, "_quick_load_saved_and_start")
+    ):
+        window._quick_load_saved_and_start()
+        used_quick = True
+
+    if hasattr(window, "rokey_dashboard"):
+        desc = f"{mode_norm} 모드 시작" + (" (이전 세팅 빠른 시작)" if used_quick else " (설정 화면 진입)")
+        window.rokey_dashboard.append_log("ROKEY 제어", desc)
+    if hasattr(window, "_bubble_reset_timer"):
+        window._bubble_reset_timer.stop()
+    if hasattr(window, "_set_rokey_bubbles"):
+        window._set_rokey_bubbles("reply", f"{mode_norm} 모드로 경기를 시작합니다!", tag="🎮 음성 게임 시작")
+    if hasattr(window, "_bubble_reset_timer"):
+        window._bubble_reset_timer.start(5000)
+    return True
 
 
 def _launch_integrated_game_window(dock_stylesheet: str = "", sim_mode: bool = False) -> Optional[QMainWindow]:
@@ -282,6 +419,7 @@ def _launch_integrated_game_window(dock_stylesheet: str = "", sim_mode: bool = F
             # 헬로 로키 상시 감시 기본 활성화
             self.rokey_dashboard.wakeword_btn.setChecked(True)
             self._set_rokey_bubbles("idle", self.IDLE_PROMPT_TEXT)
+            QTimer.singleShot(800, self._sync_agent_tts_volume)
 
             # 게임 시작 시 로비 단계에서도 모션 노드가 연결되면 초기 지형 스캔 포즈(terrain_scan_posx)로 이동 요청
             self._startup_scan_sent = False
@@ -334,16 +472,13 @@ def _launch_integrated_game_window(dock_stylesheet: str = "", sim_mode: bool = F
         def _position_floating_bubbles(self) -> None:
             if hasattr(self, "lobby_rokey_bubble") and hasattr(self, "lbl_papa"):
                 pw, ph = self._central_page_size(self.lobby_page)
-                papa_x = self.lbl_papa.x()
-                papa_y = self.lbl_papa.y()
-                # 인트로 애니메이션 중에는 최종 목표 x 기준 근처로 배치
-                if papa_y > ph - 40:
-                    papa_x = (pw - self.lbl_papa.width()) // 2 - 30
-                    papa_y = max(120, ph - self.lbl_papa.height() - 86)
+                self.lobby_rokey_bubble.adjustSize()
                 bw = self.lobby_rokey_bubble.width()
                 bh = self.lobby_rokey_bubble.height()
-                bx = min(max(16, papa_x + self.lbl_papa.width() - 24), max(16, pw - bw - 20))
-                by = min(max(120, papa_y + 18), max(120, ph - bh - 92))
+                bx = 20
+                by = max(20, ph - bh - 24)
+                if hasattr(self, "btn_practice") and (bx + bw + 12 > self.btn_practice.x()):
+                    by = max(20, self.btn_practice.y() - bh - 12)
                 self.lobby_rokey_bubble.move(bx, by)
                 self.lobby_rokey_bubble.raise_()
 
@@ -638,9 +773,32 @@ def _launch_integrated_game_window(dock_stylesheet: str = "", sim_mode: bool = F
             if hasattr(self, "gesture_window"):
                 self.gesture_window.set_robot_status(state, message)
             pending = getattr(self, "_pending_ai_shot", None)
+            cur_phase = getattr(self, "turn_phase", "")
+            in_play_page = hasattr(self, "play_page") and hasattr(self, "stack") and (
+                self.stack.currentWidget() is self.play_page
+            )
+            if (
+                self._robot_state == "BLOCKED"
+                and in_play_page
+                and cur_phase in ("ROBOT_APPROACH", "AIMING", "SWINGING", "POST_SWING_WAIT", "WAIT_SETTLE")
+                and "중단" not in str(message or "")
+                and hasattr(self, "_enter_phase_hazard_hold")
+            ):
+                self._pending_ai_shot = None
+                self._is_sim_rolling = False
+                if hasattr(self, "_stop_all_animations"):
+                    self._stop_all_animations()
+                hazard = self._build_robot_block_hazard_info(message)
+                if hasattr(self, "_is_ai_turn") and self._is_ai_turn():
+                    self.turn_number += 1
+                    if hasattr(self, "_update_rule_board_ui"):
+                        self._update_rule_board_ui()
+                self._enter_phase_hazard_hold(hazard)
+                return
+
             if (
                 pending is not None
-                and getattr(self, "turn_phase", "") == "AIMING"
+                and cur_phase == "AIMING"
                 and self._is_ai_turn()
             ):
                 if self._robot_state == "MOVING":
@@ -654,19 +812,6 @@ def _launch_integrated_game_window(dock_stylesheet: str = "", sim_mode: bool = F
                         pending["ready_at"] = time.monotonic() + 2.0
                 elif self._robot_state in ("BLOCKED", "ERROR"):
                     self._pending_ai_shot = None
-                    if (
-                        self._robot_state == "BLOCKED"
-                        and getattr(self, "turn_phase", "") in ("AIMING", "ROBOT_APPROACH")
-                        and "중단" not in str(message or "")
-                        and hasattr(self, "_enter_phase_hazard_hold")
-                    ):
-                        hazard = self._build_robot_block_hazard_info(message)
-                        if hasattr(self, "_is_ai_turn") and self._is_ai_turn():
-                            self.turn_number += 1
-                            if hasattr(self, "_update_rule_board_ui"):
-                                self._update_rule_board_ui()
-                        self._enter_phase_hazard_hold(hazard)
-                        return
                     if hasattr(self, "lbl_top_banner"):
                         self.lbl_top_banner.setText(f"⛔ 로봇 이동 불가: {message}")
                         self.lbl_top_banner.show()
@@ -720,19 +865,56 @@ def _launch_integrated_game_window(dock_stylesheet: str = "", sim_mode: bool = F
                 self._set_rokey_bubbles("idle", self.IDLE_PROMPT_TEXT)
 
         def _build_robot_block_hazard_info(self, message: str) -> dict:
-            ball_xy = tuple(getattr(self, "locked_ball_xy_mm", (0.0, 0.0)))
-            prev_xy = getattr(self, "_prev_turn_ball_xy_mm", None)
+            is_ai = bool(
+                hasattr(self, "_is_dual_ball_mode")
+                and self._is_dual_ball_mode()
+                and hasattr(self, "_is_ai_turn")
+                and self._is_ai_turn()
+            )
+            if hasattr(self, "_active_ball_xy"):
+                ball_xy = tuple(self._active_ball_xy())
+            else:
+                ball_xy = tuple(
+                    getattr(self, "ai_locked_ball_xy_mm", (120.0, -120.0))
+                    if is_ai
+                    else getattr(self, "locked_ball_xy_mm", (0.0, 0.0))
+                )
+            prev_xy = getattr(
+                self,
+                "_prev_ai_turn_ball_xy_mm" if is_ai else "_prev_turn_ball_xy_mm",
+                None,
+            )
+            bx, by = float(ball_xy[0]), float(ball_xy[1])
             if hasattr(self, "_check_ball_hazard_and_recommend"):
                 hazard = self._check_ball_hazard_and_recommend(ball_xy, prev_xy)
                 if hazard.get("is_hazard"):
-                    return hazard
-            bx, by = float(ball_xy[0]), float(ball_xy[1])
+                    dx, dy = hazard.get("drop_xy", (bx, by))
+                    if math.hypot(float(dx) - bx, float(dy) - by) >= 12.0:
+                        return {
+                            **hazard,
+                            "reason": str(message or hazard.get("reason", "로봇 안전/작업범위 불가 위치")),
+                            "robot_blocked": True,
+                            "blocked_xy": (round(bx, 1), round(by, 1)),
+                        }
+
             norm = math.hypot(bx, by)
             ux, uy = (-bx / norm, -by / norm) if norm > 1e-3 else (0.0, 1.0)
             drop_xy = (0.0, 0.0)
+            candidates = []
             for step in (45.0, 75.0, 110.0, 150.0):
-                cx = max(-185.0, min(185.0, bx + step * ux))
-                cy = max(-185.0, min(185.0, by + step * uy))
+                candidates.append((max(-185.0, min(185.0, bx + step * ux)), max(-185.0, min(185.0, by + step * uy))))
+            for step in (45.0, 75.0):
+                for ang in range(0, 360, 45):
+                    rad = math.radians(ang)
+                    candidates.append(
+                        (
+                            max(-185.0, min(185.0, bx + step * math.cos(rad))),
+                            max(-185.0, min(185.0, by + step * math.sin(rad))),
+                        )
+                    )
+            for cx, cy in candidates:
+                if math.hypot(cx - bx, cy - by) < 25.0:
+                    continue
                 ok = True
                 if hasattr(self, "_is_point_safe_for_robot"):
                     ok, _ = self._is_point_safe_for_robot(cx, cy)
@@ -744,6 +926,8 @@ def _launch_integrated_game_window(dock_stylesheet: str = "", sim_mode: bool = F
                 "reason": str(message or "로봇 안전/작업범위 불가 위치"),
                 "drop_xy": drop_xy,
                 "prev_xy": prev_xy,
+                "robot_blocked": True,
+                "blocked_xy": (round(bx, 1), round(by, 1)),
             }
 
         def _on_phase_changed(self, new_phase: str) -> None:
@@ -880,8 +1064,37 @@ def _launch_integrated_game_window(dock_stylesheet: str = "", sim_mode: bool = F
             self.voice_worker.error_occurred.connect(self._on_bubble_voice_error)
             self.ros_bridge.agent_status_received.connect(self._on_bubble_agent_status)
             self.ros_bridge.agent_reply_received.connect(self._on_bubble_agent_reply)
+            self.ros_bridge.ui_command_received.connect(self._on_ros_ui_command)
             self.ros_bridge.shot_command_received.connect(self._on_ros_shot_command)
             self.ros_bridge.game_event_received.connect(self._on_ros_game_event)
+
+        def _on_ros_ui_command(self, payload: dict) -> None:
+            if not isinstance(payload, dict) or getattr(self, "_is_closing", False):
+                return
+            action = str(payload.get("action", "") or "").strip().upper()
+            if action != "START_GAME":
+                return
+            self._start_game_from_voice(
+                mode=str(payload.get("game_mode", "PRACTICE") or "PRACTICE"),
+                difficulty=str(payload.get("difficulty", getattr(self, "ai_difficulty", "NORMAL")) or "NORMAL"),
+                first_turn=str(payload.get("first_turn", getattr(self, "ai_first_turn", "HUMAN")) or "HUMAN"),
+                quick_start=bool(payload.get("quick_start", False)),
+            )
+
+        def _start_game_from_voice(
+            self,
+            mode: str = "PRACTICE",
+            difficulty: str = "NORMAL",
+            first_turn: str = "HUMAN",
+            quick_start: bool = False,
+        ) -> bool:
+            return dispatch_voice_start_game(
+                self,
+                mode=mode,
+                difficulty=difficulty,
+                first_turn=first_turn,
+                quick_start=quick_start,
+            )
 
         def _on_ros_game_event(self, payload: dict) -> None:
             if not isinstance(payload, dict):
@@ -967,6 +1180,8 @@ def _launch_integrated_game_window(dock_stylesheet: str = "", sim_mode: bool = F
             elif state == "TRANSCRIBING":
                 self._bubble_reset_timer.stop()
                 self._set_rokey_bubbles("thinking", "말씀을 인식하고 있어요...")
+            elif state in ("LISTENING_WAKEWORD", "MIC_IDLE") and getattr(self, "_bubble_mode", "") == "listening":
+                self._reset_bubbles_to_idle()
 
         def _on_bubble_transcript(self, text: str) -> None:
             if _is_interrupt_phrase(text):
@@ -983,7 +1198,14 @@ def _launch_integrated_game_window(dock_stylesheet: str = "", sim_mode: bool = F
             self._set_rokey_bubbles("error", short_msg)
             self._bubble_reset_timer.start(3500)
 
+        def _sync_agent_tts_volume(self) -> None:
+            if hasattr(self, "ros_bridge"):
+                vol = max(0, min(100, int(getattr(self, "tts_volume", 85))))
+                self.ros_bridge.send_agent_command(f"TTS_VOLUME:{vol}")
+
         def _on_bubble_agent_status(self, state: str, source: str, text: str, _game_id: str) -> None:
+            if state == "IDLE" and source == "SYSTEM":
+                self._sync_agent_tts_volume()
             if state == "SPEAKING":
                 self._bubble_reset_timer.stop()
                 if source == "EVENT_BRIEFING" and text:
@@ -1002,12 +1224,21 @@ def _launch_integrated_game_window(dock_stylesheet: str = "", sim_mode: bool = F
 
         def open_settings_dialog(self):
             prev_cam = self._current_cam_settings()
+            cur_debug = (
+                self._is_cam2_debug_visible()
+                if hasattr(self, "_is_cam2_debug_visible")
+                else bool(getattr(self, "cam2_debug_enabled", False))
+            )
             dlg = SettingsDialog(
                 self.res_text,
                 self.music_volume,
                 self,
                 cam_settings=prev_cam,
                 on_cam_change=self._apply_cam_settings,
+                cam2_debug_enabled=cur_debug,
+                on_debug_change=getattr(self, "_set_cam2_debug_enabled", None),
+                sfx_volume=int(getattr(self, "sfx_volume", self.music_volume)),
+                tts_volume=int(getattr(self, "tts_volume", 85)),
             )
             layout = dlg.layout()
             if layout is not None:
@@ -1046,15 +1277,21 @@ def _launch_integrated_game_window(dock_stylesheet: str = "", sim_mode: bool = F
                 layout.insertWidget(max(0, layout.count() - 1), btn_debug)
 
             if dlg.exec_() == QDialog.Accepted:
-                res_str, w, h, new_vol = dlg.selected_settings()
+                res_str, w, h, _new_vol = dlg.selected_settings()
+                audio_cfg = dlg.selected_audio_settings()
                 cam_cfg = dlg.selected_cam_settings()
                 self.res_text = res_str
                 self.apply_window_size(w, h)
-                self._apply_new_volume(new_vol)
+                self._apply_audio_settings(**audio_cfg)
                 self.cam_brightness = int(cam_cfg["brightness"])
                 self.cam_auto_exposure = bool(cam_cfg["auto_exposure"])
                 self.cam_exposure = int(cam_cfg["exposure"])
                 self._apply_cam_settings(cam_cfg)
+                self.cam2_debug_enabled = (
+                    self._is_cam2_debug_visible()
+                    if hasattr(self, "_is_cam2_debug_visible")
+                    else dlg.selected_debug_enabled()
+                )
                 self._save_user_settings()
             else:
                 self._apply_cam_settings(prev_cam)
@@ -1116,7 +1353,7 @@ def _launch_integrated_game_window(dock_stylesheet: str = "", sim_mode: bool = F
                 cameras = cameras[::-1]
             corners = (self.pts, getattr(self, "pts2", []))
             dst = np.float32([[0, 0], [self.warp_size, 0], [self.warp_size, self.warp_size], [0, self.warp_size]])
-            want_orange = str(target_color).lower() == "orange"
+            want_orange = str(target_color).lower() in ("orange", "purple", "cyan", "ai")
             prior_ref = (
                 getattr(self, "ai_locked_ball_xy_mm", (120.0, -120.0))
                 if want_orange
@@ -1233,7 +1470,7 @@ def _launch_integrated_game_window(dock_stylesheet: str = "", sim_mode: bool = F
             if (self.game_mode == "AI_SOLO" or (is_dual and is_ai_now)) and hasattr(self, "get_logical_cam_streams"):
                 _, real1, _, _, real2, _ = self.get_logical_cam_streams()
                 if real1 or real2:
-                    fresh_xy = self._fresh_ai_ball_xy(target_color=("orange" if is_dual else "white"))
+                    fresh_xy = self._fresh_ai_ball_xy(target_color=("purple" if is_dual else "white"))
                     now_hold = time.monotonic()
                     if fresh_xy is not None:
                         if is_dual:

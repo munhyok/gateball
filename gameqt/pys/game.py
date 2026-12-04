@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""3D 턴제 게이트볼 메인 실행 파일 (김사장/이경영 캐릭터 선택 + 자유 창 조절 + 클린 풀스크린 뷰어 통합 버전)"""
+"""3D 턴제 게이트볼 메인 실행 파일 (김사장/이경영/카리나 3종 캐릭터 + 자유 창 조절 + 클린 풀스크린 뷰어 통합 버전)"""
 
 import glob
 import json
@@ -27,6 +27,7 @@ import game_config as cfg
 from assets_3d import ensure_latest_3d_assets
 from papa64_rig import Papa64CharacterRig
 from boss_lee_rig import BossLeeCharacterRig
+from karina_rig import KarinaCharacterRig
 from camera_dialogs import (
     HybridCameraReceiver,
     HAS_ROS2,
@@ -272,6 +273,8 @@ class SandGolfGameWindow(
 
         self.res_text = "1280x720"
         self.music_volume = 70
+        self.sfx_volume = 70
+        self.tts_volume = 85
         self.selected_character = "kim"
         self.lee_wear_glasses = True
         self._load_user_settings()
@@ -317,14 +320,20 @@ class SandGolfGameWindow(
         self.post_swing_delay_s = cfg.POST_SWING_DELAY_SEC
         self.settle_required_frames = cfg.SETTLE_REQUIRED_FRAMES
 
-        # 플레이어블 캐릭터 2종(김사장 / 이경영) 리그 준비 및 선택 적용
+        # 플레이어블 캐릭터 3종(김사장 / 이경영 / 카리나) 리그 준비 및 선택 적용 (카리나는 필요 시 지연 로드)
         self.papa_scale = cfg.PAPA_SCALE
         self.papa_swing_duration = cfg.PAPA_SWING_DURATION_SEC
         self._rig_kim = Papa64CharacterRig(self.plys_dir, scale=self.papa_scale)
         self._rig_lee = BossLeeCharacterRig(
             self.plys_dir, scale=self.papa_scale, wear_glasses=self.lee_wear_glasses
         )
-        self.player_rig = self._rig_lee if self.selected_character == "lee" else self._rig_kim
+        self._rig_karina = None
+        if self.selected_character == "karina":
+            self.player_rig = self._ensure_karina_rig()
+        elif self.selected_character == "lee":
+            self.player_rig = self._rig_lee
+        else:
+            self.player_rig = self._rig_kim
 
         self.locked_ball_xy_mm = (-120.0, -120.0)
         self.roll_start_xy_mm = (-120.0, -120.0)
@@ -484,13 +493,26 @@ class SandGolfGameWindow(
         if getattr(self, "cam2_debug_enabled", False) and hasattr(self, "_set_cam2_debug_enabled"):
             QTimer.singleShot(120, lambda: self._set_cam2_debug_enabled(True) if not self._is_closing else None)
 
+    def _ensure_karina_rig(self):
+        if getattr(self, "_rig_karina", None) is None:
+            self._rig_karina = KarinaCharacterRig(self.base_dir, scale=self.papa_scale)
+        return self._rig_karina
+
     def apply_selected_character(self, char_key: str, wear_glasses: bool = True):
-        """로비에서 선택한 캐릭터(김사장 / 이경영)와 안경 옵션을 즉시 반영"""
-        self.selected_character = "lee" if char_key == "lee" else "kim"
+        """로비에서 선택한 캐릭터(김사장 / 이경영 / 카리나)와 안경 옵션을 즉시 반영"""
+        if char_key in ("kim", "lee", "karina"):
+            self.selected_character = char_key
+        else:
+            self.selected_character = "kim"
         self.lee_wear_glasses = bool(wear_glasses)
         self._rig_lee.set_glasses_visible(self.lee_wear_glasses)
 
-        new_rig = self._rig_lee if self.selected_character == "lee" else self._rig_kim
+        if self.selected_character == "karina":
+            new_rig = self._ensure_karina_rig()
+        elif self.selected_character == "lee":
+            new_rig = self._rig_lee
+        else:
+            new_rig = self._rig_kim
         if self.player_rig is not new_rig:
             try:
                 self.player_rig.set_visibility(False)
@@ -498,6 +520,11 @@ class SandGolfGameWindow(
                 pass
             self.player_rig = new_rig
             self._play_scene_built = False
+
+        if hasattr(self, "_refresh_lobby_character_visuals"):
+            self._refresh_lobby_character_visuals()
+        if hasattr(self, "_refresh_setup_character_pixmaps"):
+            self._refresh_setup_character_pixmaps()
 
         if self.stack.currentWidget() is getattr(self, "play_page", None):
             self._rebuild_play_scene()
@@ -564,11 +591,15 @@ class SandGolfGameWindow(
         )
 
     def _recompute_and_save_cam2_homography(self):
-        try:
-            with open(self.cam2_fb_pairs_path, "w", encoding="utf-8") as f:
-                json.dump(self.cam2_fb_pairs, f, indent=2)
-        except Exception:
-            pass
+        defer_save = bool(getattr(self, "_calibration_commit_pending", False))
+        if defer_save:
+            self._pending_cam2_fb_dirty = True
+        else:
+            try:
+                with open(self.cam2_fb_pairs_path, "w", encoding="utf-8") as f:
+                    json.dump(self.cam2_fb_pairs, f, indent=2)
+            except Exception:
+                pass
 
         valid_pairs = []
         for p in self.cam2_fb_pairs:
@@ -578,7 +609,7 @@ class SandGolfGameWindow(
 
         if len(valid_pairs) < 4:
             self.H_cam2_to_mm = None
-            if os.path.exists(self.cam2_H_path):
+            if not defer_save and os.path.exists(self.cam2_H_path):
                 try:
                     os.remove(self.cam2_H_path)
                 except Exception:
@@ -605,12 +636,13 @@ class SandGolfGameWindow(
 
         if best_H is not None and best_err <= 15.0:
             self.H_cam2_to_mm = best_H
-            np.save(self.cam2_H_path, self.H_cam2_to_mm)
+            if not defer_save:
+                np.save(self.cam2_H_path, self.H_cam2_to_mm)
             self._cam2_offset_mm = (0.0, 0.0)
             return True
 
         self.H_cam2_to_mm = None
-        if os.path.exists(self.cam2_H_path):
+        if not defer_save and os.path.exists(self.cam2_H_path):
             try:
                 os.remove(self.cam2_H_path)
             except Exception:
@@ -652,6 +684,9 @@ class SandGolfGameWindow(
         self._fb_status_msg = ""
         if hasattr(self, "_invalidate_cam2_detector"):
             self._invalidate_cam2_detector()
+        if bool(getattr(self, "_calibration_commit_pending", False)):
+            self._pending_cam2_fb_dirty = True
+            return
         for p in (self.cam2_fb_pairs_path, self.cam2_H_path):
             if os.path.exists(p):
                 try:
@@ -701,7 +736,7 @@ class SandGolfGameWindow(
     def _reset_cam2_corners(self):
         self.pts2 = []
         self._cam2_pts2_auto_aligned = False
-        if os.path.exists(self.corners2_path):
+        if not bool(getattr(self, "_calibration_commit_pending", False)) and os.path.exists(self.corners2_path):
             try:
                 os.remove(self.corners2_path)
             except Exception:

@@ -44,6 +44,12 @@ class ConversationManager:
                 self._history = self._history[-max_messages:]
             self._last_interaction_ts = time.monotonic()
 
+    def touch(self) -> None:
+        """TTS 발화 완료 등 직전 상호작용 시각을 현재 시각으로 연장합니다."""
+        with self._lock:
+            if self._history:
+                self._last_interaction_ts = time.monotonic()
+
     def reset(self) -> None:
         """대화 메모리를 즉시 초기화합니다."""
         with self._lock:

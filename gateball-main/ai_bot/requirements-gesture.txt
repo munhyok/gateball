@@ -1,2 +1,0 @@
-# Optional hand gesture camera support (Ubuntu 24.04 amd64).
-mediapipe==0.10.21

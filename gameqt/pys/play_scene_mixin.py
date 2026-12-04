@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""풀스크린 3D 플레이 뷰어 + 오버레이 조작 패드 + 우하단 롤 스타일 미니맵(탑뷰↔CAM1 스왑) 모듈"""
+"""풀스크린 3D 플레이 뷰어 + 오버레이 조작 패드 + 우하단 롤 스타일 미니맵 + 나이스샷 투명 컷인 모듈"""
 
 import os
 import numpy as np
@@ -14,6 +14,7 @@ from PyQt5.QtWidgets import (
 
 from camera_dialogs import GameQtInteractor
 from scenery_3d import SceneryController
+from karina_rig import NiceShotCutInOverlay
 
 
 class PlaySceneMixin:
@@ -368,6 +369,9 @@ class PlaySceneMixin:
         self.btn_gesture_collapse.clicked.connect(_toggle_gesture_hud_body)
         self.play_gesture_section.hide()
 
+        # ---- 6-c) 나이스샷 비블로킹 투명 컷인 오버레이 (ingame_sanka + ingame_logo) ----
+        self.nice_shot_overlay = NiceShotCutInOverlay(self.play_viewer_wrap, self.images_dir)
+
         # ---- 7) 우하단 창 크기 드래그 그립 ----
         self.play_size_grip = QSizeGrip(self.play_viewer_wrap)
         self.play_size_grip.setFixedSize(16, 16)
@@ -397,6 +401,22 @@ class PlaySceneMixin:
         self.play_viewer_wrap.resizeEvent = _on_wrap_resize
         root.addWidget(self.play_viewer_wrap, stretch=1)
         return page
+
+    def trigger_nice_shot_cutin(self, event_kind: str = "gate"):
+        """샷 결과 발생 시 캐릭터별 투명 오버레이 컷인(김사장/이경영/카리나) 및 카리나 3D 세리머니 실행"""
+        char_key = getattr(self, "selected_character", "kim")
+        is_karina = (char_key == "karina")
+        if hasattr(self, "nice_shot_overlay") and self.nice_shot_overlay is not None:
+            self.nice_shot_overlay.show_cutin(
+                event_kind=event_kind,
+                is_karina=is_karina,
+                char_key=char_key,
+            )
+        if is_karina and event_kind in ("gate", "pole", "power") and hasattr(self.player_rig, "trigger_celebration"):
+            self.player_rig.trigger_celebration(
+                prefer_twerk=(event_kind == "pole"),
+                duration_s=2.6 if event_kind == "pole" else 2.1,
+            )
 
     def _reposition_play_hud(self):
         if not hasattr(self, "play_viewer_wrap"):
@@ -454,6 +474,10 @@ class PlaySceneMixin:
             self.loading_overlay.setFixedSize(ow, oh)
             self.loading_overlay.move((vw - ow) // 2, (vh - oh) // 2)
             self.loading_overlay.raise_()
+
+        if hasattr(self, "nice_shot_overlay") and self.nice_shot_overlay.isVisible():
+            self.nice_shot_overlay.setGeometry(0, 0, vw, vh)
+            self.nice_shot_overlay.raise_()
 
         if hasattr(self, "play_size_grip"):
             self.play_size_grip.move(vw - 16, vh - 16)
@@ -655,17 +679,29 @@ class PlaySceneMixin:
                 self._ball_actor = self.play_plotter.add_mesh(ball_sphere, color="#FFFFFF", smooth_shading=True, name="golf_ball")
 
             if getattr(self, "game_mode", "PRACTICE") == "AI_VS_HUMAN":
-                ai_mesh = getattr(self, "_ai_ball_asset_mesh", None)
+                ai_mesh = getattr(self, "_ai_ball_asset_mesh", None) or getattr(self, "_ball_asset_mesh", None)
                 if ai_mesh is not None:
                     ai_copy = ai_mesh.copy()
-                    s_acol = "RGBA" if "RGBA" in ai_copy.point_data else "RGB"
-                    self._ai_ball_actor = self.play_plotter.add_mesh(
-                        ai_copy, scalars=s_acol, rgb=True, smooth_shading=True, specular=0.40, name="ai_golf_ball"
-                    )
+                    s_acol = "RGBA" if "RGBA" in ai_copy.point_data else ("RGB" if "RGB" in ai_copy.point_data else None)
+                    if s_acol is not None:
+                        col_arr = np.array(ai_copy.point_data[s_acol], dtype=np.float32, copy=True)
+                        # 기존 자산(.ply)을 보라색(#9333ea) 톤으로 재색상화
+                        luma = np.clip((0.299 * col_arr[:, 0] + 0.587 * col_arr[:, 1] + 0.114 * col_arr[:, 2]) / 220.0, 0.45, 1.15)
+                        col_arr[:, 0] = np.clip(147.0 * luma, 0.0, 255.0)
+                        col_arr[:, 1] = np.clip(51.0 * luma, 0.0, 255.0)
+                        col_arr[:, 2] = np.clip(234.0 * luma, 0.0, 255.0)
+                        ai_copy.point_data[s_acol] = np.rint(col_arr).astype(np.uint8)
+                        self._ai_ball_actor = self.play_plotter.add_mesh(
+                            ai_copy, scalars=s_acol, rgb=True, smooth_shading=True, specular=0.40, name="ai_golf_ball"
+                        )
+                    else:
+                        self._ai_ball_actor = self.play_plotter.add_mesh(
+                            ai_copy, color="#9333ea", smooth_shading=True, name="ai_golf_ball"
+                        )
                 else:
                     ai_sphere = pv.Sphere(radius=self.ball_radius, center=(0.0, 0.0, 0.0))
                     self._ai_ball_actor = self.play_plotter.add_mesh(
-                        ai_sphere, color="#f97316", smooth_shading=True, name="ai_golf_ball"
+                        ai_sphere, color="#9333ea", smooth_shading=True, name="ai_golf_ball"
                     )
 
             self.player_rig.add_to_plotter(self.play_plotter, prefix="papa64")
