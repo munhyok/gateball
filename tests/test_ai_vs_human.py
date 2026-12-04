@@ -255,6 +255,82 @@ class AiVsHumanTests(unittest.TestCase):
             strat.shutdown()
             strat.destroy_node()
 
+    def test_save_ai_decision_upserts_by_game_and_turn_and_dashboard_avoids_mock_id(self):
+        import importlib
+        import ast
+
+        mongo_mod = importlib.import_module("gateball_core.db.mongo_handler")
+        handler = object.__new__(mongo_mod.GateballMongoHandler)
+
+        class _UniqueAiDecisionsCol:
+            def __init__(self):
+                self.docs = [
+                    {
+                        "_id": "dec_20261127_001",
+                        "game_id": "game_20261127_101",
+                        "turn_number": 2,
+                        "player_id": "bot_m0609",
+                    }
+                ]
+
+            def update_one(self, flt, upd, upsert=False):
+                matched = next(
+                    (d for d in self.docs if all(d.get(k) == v for k, v in flt.items())),
+                    None,
+                )
+                if matched is not None:
+                    matched.update(upd.get("$set", {}))
+                    return
+                if upsert:
+                    new_doc = dict(upd.get("$setOnInsert", {}))
+                    new_doc.update(upd.get("$set", {}))
+                    self.docs.append(new_doc)
+
+            def find_one(self, flt, proj=None):
+                matched = next(
+                    (d for d in self.docs if all(d.get(k) == v for k, v in flt.items())),
+                    None,
+                )
+                if matched is None:
+                    return None
+                return {"_id": matched["_id"]} if proj else dict(matched)
+
+        fake_col = _UniqueAiDecisionsCol()
+        handler.ai_decisions = fake_col
+
+        saved_id = handler.save_ai_decision(
+            {
+                "_id": "dec_game_20261127_101_t2",
+                "game_id": "game_20261127_101",
+                "turn_number": 2,
+                "player_id": "bot_m0609",
+                "calculated_action": {"aim_deg": 12.5},
+            }
+        )
+        self.assertEqual(saved_id, "dec_20261127_001")
+        self.assertEqual(len(fake_col.docs), 1)
+        self.assertEqual(fake_col.docs[0]["calculated_action"], {"aim_deg": 12.5})
+
+        new_id = handler.save_ai_decision(
+            {
+                "_id": "dec_game_20261204_01_t1",
+                "game_id": "game_20261204_01",
+                "turn_number": 1,
+                "player_id": "bot_m0609",
+            }
+        )
+        self.assertEqual(new_id, "dec_game_20261204_01_t1")
+        self.assertEqual(len(fake_col.docs), 2)
+
+        dash_path = GUI_DIR / "gateball_gui" / "ui" / "dashboard_view.py"
+        main_path = GUI_DIR / "gateball_gui" / "main_app.py"
+        dash_src = dash_path.read_text(encoding="utf-8")
+        self.assertNotIn('"game_20261127_101"', dash_src)
+        main_src = main_path.read_text(encoding="utf-8")
+        self.assertIn("_active_play_game_id", main_src)
+        ast.parse(main_src, filename=str(main_path))
+        ast.parse(dash_src, filename=str(dash_path))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

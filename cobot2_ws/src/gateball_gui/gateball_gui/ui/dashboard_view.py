@@ -105,7 +105,7 @@ class DashboardWidget(QWidget):
     def __init__(self, parent=None, compact: bool = False) -> None:
         super().__init__(parent)
         self.compact = compact
-        self.current_game_id = "game_20261127_101"
+        self.current_game_id = f"game_{time.strftime('%Y%m%d_%H%M%S')}_00"
         self._wake_label = "헬로 로키"
         self._wake_binary = False
         self._build_ui()

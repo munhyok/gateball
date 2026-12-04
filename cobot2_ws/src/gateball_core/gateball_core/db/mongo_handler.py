@@ -214,6 +214,19 @@ class GateballMongoHandler:
         """AI 턴 의사결정 및 기하 계산 이력을 저장(또는 갱신)합니다."""
         doc = dict(decision_doc)
         doc.setdefault("timestamp", utc_now())
+        gid = doc.get("game_id")
+        tnum = doc.get("turn_number")
+        if gid is not None and tnum is not None:
+            orig_id = doc.pop("_id", f"dec_{gid}_t{tnum}")
+            self.ai_decisions.update_one(
+                {"game_id": gid, "turn_number": tnum},
+                {"$set": doc, "$setOnInsert": {"_id": orig_id}},
+                upsert=True,
+            )
+            existing = self.ai_decisions.find_one(
+                {"game_id": gid, "turn_number": tnum}, {"_id": 1}
+            )
+            return str(existing["_id"]) if existing else str(orig_id)
         self.ai_decisions.replace_one({"_id": doc["_id"]}, doc, upsert=True)
         return str(doc["_id"])
 

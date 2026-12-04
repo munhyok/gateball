@@ -332,6 +332,7 @@ def _launch_integrated_game_window(dock_stylesheet: str = "", sim_mode: bool = F
             self._last_ros_pub_ts = 0.0
             self._last_state_sig = None
             self._session_seq = 0
+            self._active_play_game_id: Optional[str] = None
             self._bubble_mode = "idle"
             self._robot_state = "IDLE"
             self._robot_approach_ready = False
@@ -1329,11 +1330,20 @@ def _launch_integrated_game_window(dock_stylesheet: str = "", sim_mode: bool = F
                 QTimer.singleShot(30, self._position_setup_character)
 
         def _current_game_id(self) -> str:
+            active_gid = getattr(self, "_active_play_game_id", None)
+            if (
+                active_gid
+                and hasattr(self, "stack")
+                and hasattr(self, "play_page")
+                and self.stack.currentWidget() is self.play_page
+            ):
+                return active_gid
             return self.rokey_dashboard.game_id_input.text().strip() or self.rokey_dashboard.current_game_id
 
         def _start_new_game_session(self) -> str:
             self._session_seq += 1
             new_id = f"game_{time.strftime('%Y%m%d_%H%M%S')}_{self._session_seq:02d}"
+            self._active_play_game_id = new_id
             self.rokey_dashboard.current_game_id = new_id
             self.rokey_dashboard.game_id_input.setText(new_id)
             return new_id
